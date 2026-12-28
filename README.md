@@ -60,6 +60,7 @@ PORT=8300 HOST=127.0.0.1 ADMIN_USER=admin_demo ADMIN_PASS=change-me-please node 
 - nginx `/etc/nginx/conf.d/9.axxxt.com.conf`（Let's Encrypt 证书，`/api/` 与 `/ws` 反代 8300，静态目录 `www/`）
 - 发布流程：本地改代码 → 同步 `www/index.html` → commit + push 到 `main` → 最多 60 秒服务器自动拉取并重启
 - 手动更新：`/opt/apps/roguedome/sync.sh`；日志：`journalctl -u app-roguedome -n 100 --no-pager`
+- 已上线地址：<https://9.axxxt.com/>（Cloudflare DNS-only A 记录 → 189.105.71.95，Let's Encrypt 证书由 certbot 自动续期；HTTP 301 跳转 HTTPS；nginx 托管 `www/` 并反代 `/api/` 与 `/ws` 到 127.0.0.1:8300）
 
 ## 验证测试（在游戏仓库 `_build/`）
 
