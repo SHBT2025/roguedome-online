@@ -15,7 +15,9 @@ const r2 = v => Math.round(v * 100) / 100;
 const r3 = v => Math.round(v * 1000) / 1000;
 
 const CFG_DEF = { maxHumans: 20, baseDogs: 4, incDogs: 2, baseDrones: 2, incDrones: 1, maxBots: 80 };
-const BOT_DEF = { DOG: { hp: 150, armor: 60, speedPatrol: 2.6, speedHunt: 5.4, lungeDmg: 18 }, DRONE: { hp: 60, armor: 0, speedPatrol: 4.0, speedHunt: 9.5, boltDmg: 7 } };
+const BOT_DEF = { DOG: { hp: 150, armor: 60, speedPatrol: 2.6, speedHunt: 5.4, lungeDmg: 38, mgDmg: 5, mgMax: 300 }, DRONE: { hp: 60, armor: 0, speedPatrol: 4.0, speedHunt: 9.5, boltDmg: 7 } };
+// 街道固定弹药补给点(与单机 PICKUP_DEF 的弹药箱位置一致)
+const STREET_STATIONS = [[3.5, 0, 48], [-12, 0, -12], [41, 0, -28], [-26, 0, 46], [32.5, 0, 24]];
 
 class Room {
   constructor(map, timing, db, saveSoon) {
@@ -60,6 +62,14 @@ class Room {
     this.bc = null; this.sendTo = null;
     this.onChanged = null;
     this.lastWipeLog = 0;
+    // 波次倒计时: 每 waveMs(默认 3 分钟) 无论上一波清没清完都会来下一波
+    this.waveMs = timing.wave || 180000;
+    this.nextWaveAt = 0;
+    this.lastClearWave = 0;
+    // 补给点: 每栋可进入大楼每层楼梯口一处 + 街道 5 处(人类与机器玩家通用)
+    this.stations = [];
+    for (const b of this.B) for (let k = 0; k < b.n; k++) { const l = b.landings[k]; this.stations.push({ id: this.stations.length, x: r2(l[0]), y: r2(l[1]), z: r2(l[2]), b: b.id, k }); }
+    for (const s of STREET_STATIONS) this.stations.push({ id: this.stations.length, x: s[0], y: s[1], z: s[2], b: -1, k: 0 });
   }
   setTransport(bc, sendTo) { this.bc = bc; this.sendTo = sendTo; }
   ev(o) { this.evQ.push(Object.assign({ t: 'ev' }, o)); }
@@ -167,23 +177,37 @@ class Room {
   }
   // 计算从 bot 当前位置到目标的路径点 [{x,y,z}]
   routeTo(bot, gx, gy, gz) {
-    const cur = this.locate(bot.x, bot.y, bot.z), tgt = this.locate(gx, gy, gz);
+    const rawCur = this.locate(bot.x, bot.y, bot.z), tgt = this.locate(gx, gy, gz);
+    let cur = rawCur;
     const wps = [];
+    // mapdata 里的 landings[k] 是 [x,y,z] 数组, 而 stepRoute 读的是 wp.x/wp.y/wp.z, 必须包成对象
+    const lp = (bi, k) => { const l = this.B[bi].landings[k]; return { x: l[0], y: l[1], z: l[2] }; };
+    // 门口过渡区: 狗刚出门/刚进门、位置还在门洞内(被 locate 判为街面)时, 按目标楼 0 层处理, 避免被 A* 拉回街上
+    if (cur.bi < 0 && tgt.bi >= 0) {
+      const tb = this.B[tgt.bi];
+      const dOut = Math.hypot(bot.x - tb.doorOut[0], bot.z - tb.doorOut[1]);
+      const dIn = Math.hypot(bot.x - tb.doorIn[0], bot.z - tb.doorIn[2]);
+      if (Math.abs(bot.y - tb.Y0) < 1.3 && (dOut < 2.2 || dIn < 3.2)) cur = { bi: tgt.bi, k: 0 };
+    }
     if (cur.bi >= 0 && cur.bi === tgt.bi) {
       const b = this.B[cur.bi];
+      if (rawCur.bi < 0) wps.push({ x: b.doorIn[0], y: b.doorIn[1], z: b.doorIn[2] });   // 从门洞过渡区进楼: 先过门
       if (cur.k === tgt.k) { wps.push({ x: gx, y: this.floorY(cur.bi, tgt.k), z: gz }); return wps; }
       // 同一栋楼不同楼层: 走核心筒楼梯
-      wps.push(b.landings[cur.k]);
+      wps.push(lp(cur.bi, cur.k));
       const step = tgt.k > cur.k ? 1 : -1;
-      for (let k = cur.k + step; k !== tgt.k + step; k += step) wps.push(b.landings[k]);
+      for (let k = cur.k + step; k !== tgt.k + step; k += step) wps.push(lp(cur.bi, k));
       wps.push({ x: gx, y: this.floorY(cur.bi, tgt.k), z: gz });
       return wps;
     }
     let sx = bot.x, sz = bot.z;
     if (cur.bi >= 0) {
       const b = this.B[cur.bi];
-      wps.push(b.landings[cur.k]);
-      for (let k = cur.k - 1; k >= 0; k--) wps.push(b.landings[k]);
+      const di = Math.hypot(bot.x - b.doorIn[0], bot.z - b.doorIn[2]);
+      if (!(cur.k === 0 && di < 3.0)) {          // 已在本层门口附近就不必再绕去楼梯口
+        wps.push(lp(cur.bi, cur.k));
+        for (let k = cur.k - 1; k >= 0; k--) wps.push(lp(cur.bi, k));
+      }
       wps.push({ x: b.doorIn[0], y: b.doorIn[1], z: b.doorIn[2] });
       wps.push({ x: b.doorOut[0], y: 0, z: b.doorOut[1] });
       sx = b.doorOut[0]; sz = b.doorOut[1];
@@ -194,7 +218,7 @@ class Room {
       for (const p of sp) wps.push({ x: p[0], y: 0, z: p[1] });
       wps.push({ x: b.doorOut[0], y: 0, z: b.doorOut[1] });
       wps.push({ x: b.doorIn[0], y: b.doorIn[1], z: b.doorIn[2] });
-      for (let k = 0; k <= tgt.k; k++) wps.push(b.landings[k]);
+      for (let k = 0; k <= tgt.k; k++) wps.push(lp(tgt.bi, k));
       wps.push({ x: gx, y: this.floorY(tgt.bi, tgt.k), z: gz });
     } else {
       const sp = this.astar(sx, sz, gx, gz);
@@ -202,6 +226,15 @@ class Room {
       wps.push({ x: gx, y: 0, z: gz });
     }
     return wps;
+  }
+  // 是否正在楼梯中途(两楼层之间): 此时不要重算路径, 否则 locate() 取整会把狗拉回当前楼层
+  stairTransit(b) {
+    const cur = this.locate(b.x, b.y, b.z);
+    if (cur.bi < 0) return false;
+    const B = this.B[cur.bi], l0 = B.landings[0];
+    if (Math.hypot(b.x - l0[0], b.z - l0[2]) > 1.6) return false;
+    const rel = (b.y - B.Y0) / B.FH, fr = rel - Math.floor(rel);
+    return fr > 0.12 && fr < 0.88;
   }
 
   // ============================ 参与者管理 ============================
@@ -244,6 +277,34 @@ class Room {
     }
     return pick;
   }
+  // 随机巡逻目标: 机器军团不知道人类在哪出生, 只能全图随机游走(街道 ~55% / 室内 ~45%), 不蹲守固定点
+  roamGoal(b) {
+    const cur = this.locate(b.x, b.y, b.z);
+    const pickIndoor = () => {
+      let fallback = null, fbD = -1;
+      for (let i = 0; i < 12; i++) {
+        const s = this.spawns[(Math.random() * this.spawns.length) | 0];
+        const sameB = cur.bi >= 0 && s.b === cur.bi;
+        const dx = s.x - b.x, dz = s.z - b.z;
+        // 同栋同层且就在脚边 → 跳过; 同栋楼较高概率放弃, 避免一直在同一栋楼里打转
+        if (sameB && s.k === cur.k && Math.hypot(dx, dz) < 14) continue;
+        if (sameB && Math.random() < 0.65) continue;
+        const d = Math.hypot(dx, dz) + Math.abs(s.y - b.y) * 1.8;
+        // 随机接受一个"够远"的候选(而不是永远选最远), 这样各栋楼/各层都能被巡逻到
+        if (d >= 22 && Math.random() < 0.6) return { x: s.x, y: s.y, z: s.z };
+        if (d > fbD) { fbD = d; fallback = { x: s.x, y: s.y, z: s.z }; }
+      }
+      return fallback;
+    };
+    if (Math.random() < 0.55 || !this.spawns.length) {
+      const p = this.pickStreet(30, b.x, b.z);
+      return { x: p.x, y: 0, z: p.z };
+    }
+    const t = pickIndoor();
+    if (t) return t;
+    const p = this.pickStreet(20, b.x, b.z);
+    return { x: p.x, y: 0, z: p.z };
+  }
   join(conn, team, kind) {
     if (conn.role) return { ok: false, err: '你已经在战场中,请先退出当前阵营' };
     const now = this.now;
@@ -266,13 +327,13 @@ class Room {
       if (kind !== 'drone') kind = 'dog';
       if (this.robots.size >= 24) return { ok: false, err: '机器阵营玩家已满 (24)' };
       const pid = this.nextPid++;
-      const R = { pid, conn, name, guest: !conn.user, reg: !!conn.user, kind, kills: 0, deaths: 0, score: 0, alive: true, respawnAt: 0, botId: 0, ping: 0 };
+      const R = { pid, conn, name, guest: !conn.user, reg: !!conn.user, kind, kills: 0, deaths: 0, score: 0, alive: true, respawnAt: 0, botId: 0, ping: 0, ammo: kind === 'dog' ? BOT_DEF.DOG.mgMax : 0, supT: 0 };
       this.robots.set(pid, R); conn.role = 'robot'; conn.pid = pid;
       this.spawnRobotPlayerBot(R, now);
       this.ev({ e: 'join', name, team: 'robot', pid });
       this.rosterDirty = true;
       const bot = this.bots.get(R.botId);
-      return { ok: true, you: { pid, team: 'robot', kind, name, guest: R.guest }, spawn: { x: bot.x, y: bot.y, z: bot.z, yaw: bot.yaw, bid: bot.bid } };
+      return { ok: true, you: { pid, team: 'robot', kind, name, guest: R.guest, ammo: R.ammo }, spawn: { x: bot.x, y: bot.y, z: bot.z, yaw: bot.yaw, bid: bot.bid } };
     }
     if (team === 'admin') {
       if (!conn.user || !conn.user.admin) return { ok: false, err: '需要管理员账号登录' };
@@ -301,7 +362,7 @@ class Room {
     this.clearBots();
     // 等待期间 tick 不会执行复活, 但 resets respawnAt 让新人类加入后机器玩家能自动重新接入
     for (const r of this.robots.values()) { r.alive = false; r.botId = 0; r.respawnAt = now + this.timing.robotRespawn; }
-    this.wave = 1; this.setPhase('waiting', 0);
+    this.wave = 1; this.nextWaveAt = 0; this.lastClearWave = 0; this.setPhase('waiting', 0);
     this.ev({ e: 'waiting' });
   }
   // ============================ 机器人 ============================
@@ -331,8 +392,9 @@ class Room {
     const kind = R.kind === 'drone' ? 1 : 0;
     const b = this.mkBot(kind, p.x, kind === 0 ? 0 : 6 + Math.random() * 2, p.z, { ctrl: R.pid, waveBot: false });
     b.state = 'ctrl';
-    R.botId = b.bid; R.alive = true; R.respawnAt = 0;
-    this.ev({ e: 'spawn', kind, bid: b.bid, x: r2(b.x), y: r2(b.y), z: r2(b.z), pid: R.pid });
+    R.botId = b.bid; R.alive = true; R.respawnAt = 0; R.supT = 0;
+    if (kind === 0) R.ammo = BOT_DEF.DOG.mgMax;
+    this.ev({ e: 'spawn', kind, bid: b.bid, x: r2(b.x), y: r2(b.y), z: r2(b.z), pid: R.pid, ammo: R.ammo || 0 });
     return b;
   }
   removeBot(bid) { const b = this.bots.get(bid); if (b) { b.alive = false; this.bots.delete(bid); } }
@@ -354,17 +416,39 @@ class Room {
     for (let i = 0; i < cnt.dogs; i++) this.spawnAI(0, true);
     for (let i = 0; i < cnt.drones; i++) this.spawnAI(1, true);
     for (const h of this.humans.values()) { if (h.conn && h.conn.user) { const u = h.conn.user; if ((u.bestWave || 0) < this.wave) { u.bestWave = this.wave; this.saveSoon(); } } }
-    this.ev({ e: 'wave', n: this.wave, dogs: cnt.dogs, drones: cnt.drones });
+    this.nextWaveAt = now + this.waveMs; this.lastClearWave = 0;
+    this.rosterDirty = true;
+    this.ev({ e: 'wave', n: this.wave, dogs: cnt.dogs, drones: cnt.drones, nw: this.nextWaveAt });
   }
+  // 倒计时到点: 无论场上还有没有旧机器, 新一波继续压上(总数不超过 maxBots)
+  spawnNextWave(now) {
+    if (this.humans.size === 0) { this.goWaiting(now); return; }
+    this.wave++;
+    const cnt = this.waveCounts(this.wave);
+    const room = Math.max(0, this.cfg.maxBots - this.bots.size);
+    let dogs = cnt.dogs, drones = cnt.drones;
+    if (dogs + drones > room) {
+      if (room <= 0) { dogs = 0; drones = 0; }
+      else { dogs = Math.min(cnt.dogs, Math.max(0, Math.round(room * cnt.dogs / (dogs + drones)))); drones = Math.min(cnt.drones, room - dogs); if (dogs + drones < room) dogs = Math.min(cnt.dogs, room - drones); }
+    }
+    for (let i = 0; i < dogs; i++) this.spawnAI(0, true);
+    for (let i = 0; i < drones; i++) this.spawnAI(1, true);
+    for (const h of this.humans.values()) { if (h.conn && h.conn.user) { const u = h.conn.user; if ((u.bestWave || 0) < this.wave) { u.bestWave = this.wave; this.saveSoon(); } } }
+    this.nextWaveAt = now + this.waveMs;
+    this.rosterDirty = true;
+    this.ev({ e: 'wave', n: this.wave, dogs, drones, nw: this.nextWaveAt });
+  }
+  // 当前场上的机器全部被肃清: 发奖励 + 播报, 但波次阶段继续, 倒计时到点照常来下一波
   clearWave(now) {
+    if (this.lastClearWave === this.wave) return;
+    this.lastClearWave = this.wave;
     const n = this.wave;
-    this.ev({ e: 'clear', n });
+    this.ev({ e: 'clear', n, nw: this.nextWaveAt || 0 });
     // 过波奖励分：注册玩家也同步累计
     const bonus = 50 * n;
     for (const h of this.humans.values()) { h.score += bonus; if (h.conn && h.conn.user) { h.conn.user.score = (h.conn.user.score || 0) + bonus; this.saveSoon(); } }
-    this.wave = n + 1; this.setPhase('rest', now + this.timing.rest);
-    this.ev({ e: 'rest', next: this.wave, left: this.timing.rest });
     this.lastWipeLog = n;
+    this.rosterDirty = true;
   }
   wipe(now) {
     this.ev({ e: 'wipe' });
@@ -372,7 +456,7 @@ class Room {
   }
   resetGame(now) {
     this.clearBots();
-    this.wave = 1;
+    this.wave = 1; this.nextWaveAt = 0; this.lastClearWave = 0;
     for (const h of this.humans.values()) { h.kills = 0; h.deaths = 0; h.score = 0; h.hp = 100; h.shield = 50; h.alive = true; h.respawnAt = 0; const sp = this.pickSpawn(); h.x = sp.x; h.y = sp.y; h.z = sp.z; h.yaw = Math.random() * TAU; this.msg({ t: 'spawn', _to: h.conn, x: sp.x, y: sp.y, z: sp.z, yaw: h.yaw, reset: true }); }
     for (const r of this.robots.values()) { r.kills = 0; r.deaths = 0; r.score = 0; r.alive = false; r.botId = 0; r.respawnAt = now + this.timing.robotRespawn; }
     this.ev({ e: 'reset' });
@@ -403,6 +487,17 @@ class Room {
   }
   damageBot(bot, rawDmg, byPid, zone) {
     if (!bot || !bot.alive) return;
+    const now = this.now;
+    // 被人类攻击: 通知附近队友(38m)赶来支援包抄
+    const byH = byPid ? this.humans.get(byPid) : null;
+    if (byH && byH.alive) {
+      for (const o of this.bots.values()) {
+        if (o === bot || !o.alive || o.ctrl) continue;
+        if (Math.hypot(o.x - bot.x, o.z - bot.z) > 38) continue;
+        if (o.state === 'hunt' && o.targetPid === byH.pid && now - o.lastSeenT < 1200) continue;
+        o.state = 'hunt'; o.targetPid = byH.pid; o.lastSeen = { x: byH.x, y: byH.y, z: byH.z }; o.lastSeenT = now; o.alertT = now; o.repathT = 0; o.route = null; o.idleUntil = 0;
+      }
+    }
     let dmg = clamp(rawDmg, 1, 110);
     if (bot.kind === 0) {
       if (bot.armor > 0) {
@@ -454,13 +549,35 @@ class Room {
     const tgt = this.humans.get((m.target | 0));
     const tx = +m.x, ty = +m.y, tz = +m.z; // 瞄准点(未命中目标时做特效)
     if (bot.kind === 0) {
+      // 背挂小口径机枪: 按住连发, 弹药由服务器结算(每发回执当前余弹)
+      if (m.w === 'mg') {
+        if (bot.mgT > 0) return;
+        if (R.ammo <= 0) { this.msg({ t: 'ammo', _to: conn, a: 0, max: BOT_DEF.DOG.mgMax, dry: 1 }); return; }
+        bot.mgT = 0.09; R.ammo--;
+        const from = [r2(bot.x), r2(bot.y + 1.14), r2(bot.z)];
+        let hit = false, hx = bot.x, hy = bot.y + 1.0, hz = bot.z;
+        if (tgt && tgt.alive) {
+          const dh = Math.hypot(tgt.x - bot.x, tgt.z - bot.z), dy = Math.abs(tgt.y - bot.y);
+          const aimOk = isFinite(tx) && isFinite(ty) && isFinite(tz) && Math.hypot(tx - tgt.x, ty - (tgt.y + 1.0), tz - tgt.z) <= 2.0;
+          if (dh <= 32 && dy <= 10 && aimOk && this.los(bot.x, bot.y + 1.14, bot.z, tgt.x, tgt.y + 1.05, tgt.z)) { hit = true; hx = tgt.x; hy = tgt.y + 1.05; hz = tgt.z; }
+        }
+        if (!hit) {
+          if (isFinite(tx) && isFinite(ty) && isFinite(tz)) { hx = clamp(tx, -170, 170); hy = clamp(ty, 0, 80); hz = clamp(tz, -170, 170); }
+          else { hx = bot.x + Math.sin(bot.yaw) * 24; hy = bot.y + 1.0; hz = bot.z + Math.cos(bot.yaw) * 24; }
+        }
+        this.ev({ e: 'fx', f: 'mg', id: bot.bid, ctrl: R.pid, x: from[0], y: from[1], z: from[2], tx: r2(hx), ty: r2(hy), tz: r2(hz), hit: hit ? 1 : 0, tp: hit ? tgt.pid : 0 });
+        if (hit) this.damageHuman(tgt, BOT_DEF.DOG.mgDmg, { bot });
+        this.msg({ t: 'ammo', _to: conn, a: R.ammo, max: BOT_DEF.DOG.mgMax });
+        return;
+      }
+      // 扑击(撞击): 命中附带击退标记 tp
       if (bot.lungeCD > 0) return;
       bot.lungeCD = 2.4;
       const from = [r2(bot.x), r2(bot.y + 0.8), r2(bot.z)];
       if (!tgt || !tgt.alive) { this.ev({ e: 'fx', f: 'lunge', id: bot.bid, ctrl: R.pid, x: from[0], y: from[1], z: from[2], tx: isFinite(tx) ? tx : bot.x, ty: isFinite(ty) ? ty : 0.5, tz: isFinite(tz) ? tz : bot.z, hit: 0 }); return; }
       const dh = Math.hypot(tgt.x - bot.x, tgt.z - bot.z), dy = Math.abs(tgt.y - bot.y);
-      if (dh > 3.6 || dy > 2.4) { this.ev({ e: 'fx', f: 'lunge', id: bot.bid, ctrl: R.pid, x: from[0], y: from[1], z: from[2], tx: r2(tgt.x), ty: r2(tgt.y + 0.6), tz: r2(tgt.z), hit: 0 }); return; }
-      this.ev({ e: 'fx', f: 'lunge', id: bot.bid, ctrl: R.pid, x: from[0], y: from[1], z: from[2], tx: r2(tgt.x), ty: r2(tgt.y + 0.6), tz: r2(tgt.z), hit: 1 });
+      if (dh > 4.2 || dy > 2.6) { this.ev({ e: 'fx', f: 'lunge', id: bot.bid, ctrl: R.pid, x: from[0], y: from[1], z: from[2], tx: r2(tgt.x), ty: r2(tgt.y + 0.6), tz: r2(tgt.z), hit: 0 }); return; }
+      this.ev({ e: 'fx', f: 'lunge', id: bot.bid, ctrl: R.pid, x: from[0], y: from[1], z: from[2], tx: r2(tgt.x), ty: r2(tgt.y + 0.6), tz: r2(tgt.z), hit: 1, tp: tgt.pid });
       this.damageHuman(tgt, BOT_DEF.DOG.lungeDmg, { bot });
     } else {
       if (bot.fireT > 0) return;
@@ -497,6 +614,21 @@ class Room {
     }
     this.msg({ t: 'ev', e: 'sigack', _to: conn, n });
   }
+  // 补给点: 校验玩家确实在补给点旁后补弹(人类由服务器回执、客户端补满步枪; 机器玩家由服务器结算机枪弹药)
+  sup(conn) {
+    const now = this.now;
+    let ent = null, kind = '', R = null;
+    if (conn.role === 'human') { const h = this.humans.get(conn.pid); if (!h || !h.alive) return; ent = h; kind = 'human'; }
+    else if (conn.role === 'robot') { R = this.robots.get(conn.pid); if (!R || !R.alive) return; const b = this.bots.get(R.botId); if (!b || !b.alive) return; ent = b; kind = 'robot'; }
+    else return;
+    const lastT = kind === 'human' ? ent.supT : R.supT;
+    if (lastT && now - lastT < 1000) return;
+    let sid = -1;
+    for (const s of this.stations) { if (Math.hypot(ent.x - s.x, ent.z - s.z) <= 2.1 && Math.abs(ent.y - s.y) <= 1.8) { sid = s.id; break; } }
+    if (sid < 0) { this.msg({ t: 'sup', _to: conn, ok: 0 }); return; }
+    if (kind === 'human') { ent.supT = now; this.msg({ t: 'sup', _to: conn, ok: 1, team: 'human', id: sid }); }
+    else { R.supT = now; R.ammo = BOT_DEF.DOG.mgMax; this.msg({ t: 'ammo', _to: conn, a: R.ammo, max: BOT_DEF.DOG.mgMax, sup: 1, id: sid }); }
+  }
   // 管理员命令
   admin(conn, m) {
     if (!conn.user || !conn.user.admin || conn.role !== 'admin') return;
@@ -529,9 +661,8 @@ class Room {
         this.ev({ e: 'sys', msg: '管理员将 ' + target.name + ' 移出了战场' });
       }
     } else if (cmd === 'startwave') {
-      if (this.phase === 'rest' && this.humans.size > 0) this.startWave(now);
-      else if (this.phase === 'gameover') this.resetGame(now);
-      else if (this.phase === 'waiting' && this.humans.size > 0) this.startWave(now);
+      if (this.phase === 'gameover') this.resetGame(now);
+      else if (this.humans.size > 0) { if (this.phase === 'wave') this.spawnNextWave(now); else this.startWave(now); }
     } else if (cmd === 'reset') {
       if (this.humans.size > 0) this.resetGame(now); else this.goWaiting(now);
     } else if (cmd === 'rest') {
@@ -547,6 +678,8 @@ class Room {
       if (this.humans.size > 0) { this.wave = 1; this.setPhase('rest', now + this.timing.prep); this.ev({ e: 'rest', next: 1, left: this.timing.prep }); }
     } else if (this.phase === 'rest') {
       if (now >= this.phaseEnd) this.startWave(now);
+    } else if (this.phase === 'wave') {
+      if (this.nextWaveAt && now >= this.nextWaveAt) this.spawnNextWave(now);
     } else if (this.phase === 'gameover') {
       if (now >= this.phaseEnd) this.resetGame(now);
     }
@@ -569,7 +702,7 @@ class Room {
     if (hunting) for (const b of this.bots.values()) {
       if (!b.alive) continue;
       if (!b.ctrl) this.botTick(b, dt, now);
-      else { if (b.fireT > 0) b.fireT -= dt; if (b.lungeCD > 0) b.lungeCD -= dt; }
+      else { if (b.fireT > 0) b.fireT -= dt; if (b.lungeCD > 0) b.lungeCD -= dt; if (b.mgT > 0) b.mgT -= dt; }
     }
     // 波次清除检查
     if (this.phase === 'wave') {
@@ -635,11 +768,19 @@ class Room {
         b.state = 'search'; b.searchUntil = now + 9000; b.targetPid = 0; b.route = null; b.repathT = 0; b.idleUntil = 0;
       } else {
         // 追击目标点: 看见时用真实位置, 增援包抄时在最后目击点周围取一个包抄偏移点
+        // 包抄点每个"最后目击点"只算一次(不随狗的位置旋转), 且必须与目击点同楼同层/可走, 否则直接去真实目击点
         let tx = ls.x, ty = ls.y, tz = ls.z;
         if (!visible && h && now - b.alertT < 9000) {
-          const dx = tx - b.x, dz = tz - b.z, d = Math.hypot(dx, dz) || 1;
-          const px = -dz / d, pz = dx / d, off = 2.6 * b.flank;
-          tx += px * off; tz += pz * off;
+          const fp = b.flankPt;
+          if (!fp || Math.abs(fp.sx - ls.x) > 0.6 || Math.abs(fp.sz - ls.z) > 0.6) {
+            const dx = ls.x - b.x, dz = ls.z - b.z, d = Math.hypot(dx, dz) || 1;
+            const px = -dz / d, pz = dx / d, off = 2.6 * b.flank;
+            const ox = ls.x + px * off, oz = ls.z + pz * off;
+            const tl = this.locate(ls.x, ls.y, ls.z), ol = this.locate(ox, ls.y, oz);
+            const ok = d < 20 && ol.bi === tl.bi && ol.k === tl.k && (ol.bi >= 0 || !this.g[this.cellIdx(ox, oz)]);
+            b.flankPt = ok ? { x: ox, z: oz, sx: ls.x, sz: ls.z } : { x: ls.x, z: ls.z, sx: ls.x, sz: ls.z };
+          }
+          tx = b.flankPt.x; tz = b.flankPt.z;
         }
         gx = tx; gy = ty; gz = tz; urgent = true;
         // 攻击判定(仅直接看见)
@@ -663,33 +804,43 @@ class Room {
     } else if (b.state === 'search') {
       if (now >= b.searchUntil) { b.state = 'patrol'; b.route = null; b.repathT = 0; b.idleUntil = 0; }
       else if (!b.route) {
-        // 在最后目击点附近选一个室内出生点或街道点
+        // 在最后目击点附近随机搜一个室内点或街道点(不针对出生点蹲守): 室内点在 3~26m 内任意挑一个, 否则去街道
         let tgt = null;
-        if (b.lastSeen && Math.random() < 0.6) { let best = null, bd = 1e9; for (let i = 0; i < 8; i++) { const s = this.spawns[(Math.random() * this.spawns.length) | 0]; const d = Math.hypot(s.x - b.lastSeen.x, s.z - b.lastSeen.z) + Math.abs(s.y - b.lastSeen.y) * 2; if (d < bd) { bd = d; best = s; } } tgt = best; }
-        if (!tgt) { const p = this.pickStreet(0, b.lastSeen ? b.lastSeen.x : b.x, b.lastSeen ? b.lastSeen.z : b.z); tgt = { x: p.x, z: p.z, y: 0 }; }
+        const ls = b.lastSeen;
+        if (ls && Math.random() < 0.55) {
+          for (let i = 0; i < 12; i++) {
+            const s = this.spawns[(Math.random() * this.spawns.length) | 0];
+            const d = Math.hypot(s.x - ls.x, s.z - ls.z) + Math.abs(s.y - ls.y) * 2;
+            if (d > 3 && d < 26) { tgt = { x: s.x, y: s.y, z: s.z }; break; }
+          }
+        }
+        if (!tgt) { const p = this.pickStreet(8, ls ? ls.x : b.x, ls ? ls.z : b.z); tgt = { x: p.x, z: p.z, y: 0 }; }
         if (tgt) { b.routeDest = { x: tgt.x, y: tgt.y || 0, z: tgt.z }; b.route = b.kind === 0 ? this.routeTo(b, tgt.x, tgt.y || 0, tgt.z) : null; b.pi = 0; b.repathT = now + 1600; if (b.kind === 1) { b.alt = clamp((tgt.y || 0) + 5.5, 5, 15); b.droneGoal = { x: tgt.x, z: tgt.z }; } }
       }
       if (b.kind === 0 && b.route) { if (this.stepRoute(b, dt, BOT_DEF.DOG.speedPatrol)) { b.route = null; } }
       else if (b.kind === 1 && b.droneGoal) { this.flyDrone(b, b.droneGoal.x, b.alt, b.droneGoal.z, BOT_DEF.DRONE.speedPatrol, dt); if (Math.hypot(b.x - b.droneGoal.x, b.z - b.droneGoal.z) < 1.2) { b.droneGoal = null; b.route = null; } }
       return;
     } else {
-      // 巡逻 / 占位: 去室内出生点(寻找可能的人类出生点)或街道随机点
-      if (!b.route && !b.droneGoal && !b.idleUntil) b.idleUntil = now + 900 + Math.random() * 2200;
+      // 巡逻: 机器军团不知道人类在哪出生 —— 全图随机游走(街道 + 各楼各层), 不蹲守任何固定点
+      if (!b.route && !b.droneGoal && !b.idleUntil) b.idleUntil = now + 300 + Math.random() * 800;
       if (!b.route && !b.droneGoal && b.idleUntil && now >= b.idleUntil) {
         b.idleUntil = 0;
-        let tgt = null;
-        if (Math.random() < 0.58 && this.spawns.length) { const s = this.spawns[(Math.random() * this.spawns.length) | 0]; tgt = { x: s.x, y: s.y, z: s.z }; }
-        else { const p = this.pickStreet(0, b.x, b.z); tgt = { x: p.x, y: 0, z: p.z }; }
-        b.routeDest = tgt;
-        if (b.kind === 0) { b.route = this.routeTo(b, tgt.x, tgt.y, tgt.z); b.pi = 0; }
-        else { b.droneGoal = { x: tgt.x, z: tgt.z }; b.alt = clamp(Math.max(5, tgt.y + 5.5), 5, 16); }
+        if (b.kind === 0) {
+          const tgt = this.roamGoal(b);
+          b.routeDest = tgt; b.route = this.routeTo(b, tgt.x, tgt.y, tgt.z); b.pi = 0;
+        } else {
+          let tgt = null;
+          if (Math.random() < 0.45 && this.spawns.length) { const s = this.spawns[(Math.random() * this.spawns.length) | 0]; tgt = { x: s.x, y: s.y, z: s.z }; }
+          else { const p = this.pickStreet(12, b.x, b.z); tgt = { x: p.x, y: 0, z: p.z }; }
+          b.routeDest = tgt; b.droneGoal = { x: tgt.x, z: tgt.z }; b.alt = clamp(Math.max(5, tgt.y + 5.5), 5, 16);
+        }
         b.repathT = 0;
       }
       if (b.kind === 0) {
-        if (b.route) { const arrived = this.stepRoute(b, dt, BOT_DEF.DOG.speedPatrol); if (arrived) { b.route = null; b.idleUntil = now + 1500 + Math.random() * 3000; } }
+        if (b.route) { const arrived = this.stepRoute(b, dt, BOT_DEF.DOG.speedPatrol); if (arrived) { b.route = null; b.idleUntil = now + 300 + Math.random() * 800; } }
       } else if (b.droneGoal) {
         this.flyDrone(b, b.droneGoal.x, b.alt, b.droneGoal.z, BOT_DEF.DRONE.speedPatrol, dt);
-        if (Math.hypot(b.x - b.droneGoal.x, b.z - b.droneGoal.z) < 1.5) { b.droneGoal = null; b.idleUntil = now + 1500 + Math.random() * 3000; }
+        if (Math.hypot(b.x - b.droneGoal.x, b.z - b.droneGoal.z) < 1.5) { b.droneGoal = null; b.idleUntil = now + 500 + Math.random() * 1000; }
       }
       return;
     }
@@ -698,7 +849,9 @@ class Room {
       if (b.kind === 0) {
         // 路径重算
         const rd = b.routeDest;
-        if (!b.route || now >= b.repathT || !rd || Math.hypot(rd.x - gx, rd.z - gz) > 3.2 || Math.abs((rd.y || 0) - gy) > 1.5) {
+        const moved = !rd || Math.hypot(rd.x - gx, rd.z - gz) > 3.2 || Math.abs((rd.y || 0) - gy) > 1.5;
+        // 只在没有路径或目标明显移动时重算; 楼梯中途不打断(否则会被拉回取整楼层来回振荡)
+        if ((!b.route || moved) && !this.stairTransit(b)) {
           b.repathT = now + (urgent ? 650 : 1300);
           b.routeDest = { x: gx, y: gy, z: gz }; b.route = this.routeTo(b, gx, gy, gz); b.pi = 0;
         }
@@ -760,14 +913,14 @@ class Room {
       else rsp.push([x.pid, Math.max(0, Math.round(x.respawnAt - now))]);
     }
     for (const x of this.bots.values()) if (x.alive) b.push([x.bid, x.kind, r2(x.x), r2(x.y), r2(x.z), r2(x.yaw), Math.round(x.hp), Math.round(x.armor), x.ctrl || 0]);
-    return { t: 'f', now, w: this.wave, ph: this.phase, end: this.phaseEnd || 0, h, b, rsp };
+    return { t: 'f', now, w: this.wave, ph: this.phase, end: this.phaseEnd || 0, nw: this.nextWaveAt || 0, h, b, rsp };
   }
   roster() {
     const now = this.now;
     const humans = [...this.humans.values()].map(h => ({ id: h.pid, name: h.name, guest: h.guest, reg: h.reg, kills: h.kills, deaths: h.deaths, score: h.score, alive: h.alive, rs: h.alive ? 0 : Math.max(0, Math.ceil((h.respawnAt - now) / 100) / 10), ping: Math.round(h.ping || 0) }));
     const robots = [...this.robots.values()].map(r => ({ id: r.pid, name: r.name, guest: r.guest, reg: r.reg, kind: r.kind, kills: r.kills, deaths: r.deaths, score: r.score, alive: r.alive, rs: r.alive ? 0 : Math.max(0, Math.ceil((r.respawnAt - now) / 100) / 10), ping: Math.round(r.ping || 0) }));
     let d = 0, u = 0; for (const x of this.bots.values()) if (x.alive && !x.ctrl) { if (x.kind === 0) d++; else u++; }
-    return { t: 'roster', now, w: this.wave, ph: this.phase, end: this.phaseEnd || 0, left: this.phaseEnd ? Math.max(0, Math.ceil((this.phaseEnd - now) / 100) / 10) : 0, maxH: this.cfg.maxHumans, cfg: this.cfg, humans, robots, bots: { d, u }, online: this.onlineCount || 0, admins: [...this.admins.values()].map(a => a.user ? a.user.name : 'admin'), uptime: Math.round((now - this.t0) / 1000) };
+    return { t: 'roster', now, w: this.wave, ph: this.phase, end: this.phaseEnd || 0, nw: this.nextWaveAt || 0, waveMs: this.waveMs, left: this.phaseEnd ? Math.max(0, Math.ceil((this.phaseEnd - now) / 100) / 10) : 0, maxH: this.cfg.maxHumans, cfg: this.cfg, humans, robots, bots: { d, u }, online: this.onlineCount || 0, admins: [...this.admins.values()].map(a => a.user ? a.user.name : 'admin'), uptime: Math.round((now - this.t0) / 1000) };
   }
 }
 module.exports = { Room, CFG_DEF, BOT_DEF };

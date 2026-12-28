@@ -2,7 +2,7 @@
 /*
  * ROGUE DOME · 穹顶叛变 联机服务器
  * - 静态托管游戏文件(WWW_DIR; 生产环境由 nginx 直接托管 www/, 这里作为本地开发兜底)
- * - 账户注册/登录: 用户名 + 密码(均 8 位以上, 无邮箱验证), scrypt 加盐存储; 游客可直接参战
+ * - 账户注册/登录: 用户名 3~24 位 + 密码 6~72 位(无组合复杂度要求, 无邮箱验证), scrypt 加盐存储; 游客可直接参战
  * - 单房间联机: WebSocket /ws, 状态与快照由服务器权威模拟(见 room.js)
  * - 管理员账号由 systemd 环境变量 ADMIN_USER / ADMIN_PASS 注入, 不写进仓库
  * 仅依赖 Node 内置模块 + ws
@@ -22,6 +22,7 @@ const ADMIN_USER = (process.env.ADMIN_USER || '').trim();
 const ADMIN_PASS = process.env.ADMIN_PASS || '';
 const T = {
   rest: parseInt(process.env.REST_MS || '30000', 10),
+  wave: parseInt(process.env.WAVE_MS || '180000', 10),
   prep: parseInt(process.env.PREP_MS || '12000', 10),
   wipe: parseInt(process.env.WIPE_MS || '3000', 10),
   respawn: parseInt(process.env.RESPAWN_MS || '5000', 10),
@@ -65,12 +66,13 @@ function seasonAdmin() {
     console.log('[auth] admin account ensured: ' + ADMIN_USER);
   }
 }
-const RE_USER = /^[A-Za-z0-9_\u4e00-\u9fa5-]{8,24}$/;
+// 注册规则尽量宽松: 用户名 3~24 位(字母/数字/下划线/中文/短横线/点), 密码 6~72 位, 不要求大小写数字符号组合
+const RE_USER = /^[A-Za-z0-9_\u4e00-\u9fa5.-]{3,24}$/;
 function checkRegister(u, p) {
   if (typeof u !== 'string' || typeof p !== 'string') return '用户名或密码格式错误';
-  if (u.length < 8 || u.length > 24) return '用户名需为 8~24 位(字母/数字/下划线/中文/短横线)';
-  if (!RE_USER.test(u)) return '用户名只能包含字母、数字、下划线、中文或短横线, 8~24 位';
-  if (p.length < 8 || p.length > 72) return '密码需为 8 位以上(最多 72 位)';
+  if (u.length < 3 || u.length > 24) return '用户名需为 3~24 位(字母/数字/下划线/中文/短横线/点)';
+  if (!RE_USER.test(u)) return '用户名只能包含字母、数字、下划线、中文、短横线或点, 3~24 位';
+  if (p.length < 6 || p.length > 72) return '密码需为 6 位以上(最多 72 位)';
   return null;
 }
 function newSession(name) { const tok = crypto.randomBytes(20).toString('hex'); db.sessions[tok] = name; saveSoon(); return tok; }
@@ -181,6 +183,7 @@ wss.on('connection', ws => {
       if (t === 'pos') { room.pos(conn, m); return; }
       if (t === 'hit') { room.hit(conn, m); return; }
       if (t === 'atk') { room.atk(conn, m); return; }
+      if (t === 'sup') { room.sup(conn); room.flushEv(); return; }
       if (t === 'sig') { room.sig(conn); room.flushEv(); return; }
       if (t === 'admin') { room.admin(conn, m); room.flushEv(); return; }
     } catch (e) { console.error('[msg] ' + t + ': ' + e.message); }
@@ -191,6 +194,8 @@ wss.on('connection', ws => {
   });
   ws.on('error', () => { });
   send(conn, { t: 'welcome', now: Date.now(), ver: 1 });
+  // 补给点坐标表(人类与机器玩家共用; 客户端据此生成可见补给箱与雷达标记)
+  send(conn, { t: 'supz', list: room.stations.map(s => [s.x, s.y, s.z]) });
 });
 
 // ping 测量
