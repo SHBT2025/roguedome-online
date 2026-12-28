@@ -1,0 +1,8 @@
+[Unit]
+Description=Roguedome: pull latest code from GitHub
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/apps/roguedome/sync.sh

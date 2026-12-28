@@ -1,0 +1,16 @@
+{
+  "name": "roguedome-online-server",
+  "version": "1.0.0",
+  "private": true,
+  "description": "ROGUE DOME 穹顶叛变 联机服务器(单房间 人类抵抗军 vs 机器大军)",
+  "main": "app.js",
+  "scripts": {
+    "start": "node app.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}
