@@ -5,3 +5,5 @@
 *.example text eol=lf
 *.js text eol=lf
 *.json text eol=lf
+# 构建产物必须逐字节等于 neon-breach-online.html（生产校验比对 SHA256）：禁止任何换行转换
+www/index.html -text
