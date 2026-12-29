@@ -133,7 +133,7 @@ server.on('upgrade', (req, socket, head) => {
 function send(conn, obj) { try { if (conn.ws.readyState === 1) conn.ws.send(JSON.stringify(obj)); } catch (e) { } }
 
 wss.on('connection', ws => {
-  const conn = { cid: cidSeq++, ws, user: null, role: null, pid: 0, ping: 0, guestName: '', alive: true, msgT: 0, msgN: 0, ip: (ws._socket && ws._socket.remoteAddress) || '' };
+  const conn = { cid: cidSeq++, ws, user: null, role: null, pid: 0, ping: -1, guestName: '', alive: true, msgT: 0, msgN: 0, ip: (ws._socket && ws._socket.remoteAddress) || '' };
   conns.add(conn); byCid.set(conn.cid, conn); room.onlineCount = conns.size;
   ws.on('message', raw => {
     // 限速: 每秒最多 150 条
@@ -144,8 +144,14 @@ wss.on('connection', ws => {
     if (!m || typeof m !== 'object') return;
     const t = m.t;
     try {
-      if (t === 'ping') { conn.ping = 0; send(conn, { t: 'pong', ts: m.ts }); return; }
-      if (t === 'pong') { const dt = now - (+m.ts); if (dt >= 0 && dt < 10000) conn.ping = dt; return; }
+      // 客户端主动 ping 只用于回 pong 给客户端测 RTT, 绝不能改写服务端测得的 conn.ping(否则 HUD 延迟会在 0 与真实值之间跳)
+      if (t === 'ping') { send(conn, { t: 'pong', ts: m.ts }); return; }
+      // 服务端 ping 的回执: 立刻更新服务端测得的 RTT 并同步到参与者(名单/计分板延迟列), 不必等下一个定时器
+      if (t === 'pong') {
+        const dt = now - (+m.ts);
+        if (dt >= 0 && dt < 10000) { conn.ping = dt; const p = room.participantOf(conn); if (p) p.ping = dt; }
+        return;
+      }
       if (t === 'reg') {
         const err = checkRegister(m.u, m.p);
         if (err) { send(conn, { t: 'auth', ok: false, err }); return; }
@@ -175,7 +181,7 @@ wss.on('connection', ws => {
         conn.user = null; send(conn, { t: 'auth', ok: true, name: null }); saveSoon(); return;
       }
       if (t === 'join') {
-        const r = room.join(conn, m.team, m.kind);
+        const r = room.join(conn, m.team, m.kind, m.sid);
         if (!r.ok) { send(conn, { t: 'joined', ok: false, err: r.err }); return; }
         send(conn, { t: 'joined', ok: true, you: r.you, spawn: r.spawn, phase: r.phase, wave: r.wave });
         room.flushEv();
@@ -191,7 +197,7 @@ wss.on('connection', ws => {
     } catch (e) { console.error('[msg] ' + t + ': ' + e.message); }
   });
   ws.on('close', () => {
-    try { room.removeParticipant(conn); room.flushEv(); } catch (e) { }
+    try { room.removeParticipant(conn, true); room.flushEv(); } catch (e) { }
     conns.delete(conn); byCid.delete(conn.cid); room.onlineCount = conns.size;
   });
   ws.on('error', () => { });
@@ -200,13 +206,14 @@ wss.on('connection', ws => {
   send(conn, { t: 'supz', list: room.stations.map(s => [s.x, s.y, s.z]) });
 });
 
-// ping 测量
+// ping 测量: 服务端每 3 秒发一次 ping, 客户端回 pong 时立刻更新 conn.ping / 参与者 ping(见 on message);
+// 这里再把最新值同步一次, 兜底参与者在 pong 之间才加入的情况。首次采样前 conn.ping = -1 → 名单里显示 null(客户端显示 —)
 setInterval(() => {
   const now = Date.now();
   for (const c of conns) {
     if (c.ws.readyState !== 1) continue;
     send(c, { t: 'ping', ts: now });
-    const p = room.participantOf(c); if (p) p.ping = c.ping;
+    const p = room.participantOf(c); if (p && c.ping >= 0) p.ping = c.ping;
   }
 }, 3000);
 
@@ -228,7 +235,7 @@ setInterval(() => {
     for (const c of conns) { try { if (c.ws.readyState === 1) c.ws.send(s); } catch (e) { } }
   }
 }, 200);
-setInterval(() => { for (const c of conns) { const p = room.participantOf(c); if (p) p.ping = c.ping; } }, 1000);
+setInterval(() => { for (const c of conns) { const p = room.participantOf(c); if (p && c.ping >= 0) p.ping = c.ping; } }, 1000);
 
 loadDb();
 seasonAdmin();

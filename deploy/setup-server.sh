@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ROGUE DOME 联机版：服务器一次性初始化（Debian 12，以 root 运行）
-# 前置：本脚本与 app-roguedome.service（含真实 ADMIN_PASS）在同一目录，且 9.axxxt.com.conf 已准备好
+# 前置：本脚本与 app-roguedome.service 在同一目录（管理员凭据用占位符，或放在服务器 /etc/roguedome/admin.env），且 9.axxxt.com.conf 已准备好
 # 幂等：已存在的目录/用户/文件会跳过或覆盖为最新模板
 set -euo pipefail
 
@@ -50,6 +50,9 @@ else
 fi
 
 echo "[7/7] 启动服务并重载 nginx"
+if [ ! -f /etc/roguedome/admin.env ] && grep -q 'change_me_to_a_long_random_password' /etc/systemd/system/app-roguedome.service 2>/dev/null; then
+  echo "提示: 管理员凭据仍是占位值 —— 请在 unit 里填入真实值, 或创建 /etc/roguedome/admin.env (root:root, mode 600)" >&2
+fi
 systemctl daemon-reload
 systemctl enable --now app-roguedome.service
 if [ -f /etc/systemd/system/roguedome-sync.timer ]; then

@@ -569,7 +569,7 @@ button.rb-unit:hover{border-color:#ff7a1a;background:linear-gradient(160deg,rgba
     <label>第 1 波 · 机器狗<input id="ap-bd" type="number" min="0" max="120" value="12"></label>
     <label>第 1 波 · 无人机<input id="ap-bu" type="number" min="0" max="120" value="6"></label>
     <label>每波总数增幅 %<input id="ap-grow" type="number" min="0" max="300" value="50"></label>
-    <label>机器人总数上限<input id="ap-cap" type="number" min="1" max="1000" value="400"></label>
+    <label>机器人总数上限<input id="ap-cap" type="number" min="1" max="1000" value="80"></label>
     <label>刷怪时间窗 毫秒<input id="ap-win" type="number" min="0" max="600000" step="1000" value="120000"></label>
     <label>休息秒数<input id="ap-rest" type="number" min="0" max="600" value="30"></label>
   </div>
@@ -3553,7 +3553,20 @@ function faceOpen(x,z){
 // 明明看着是空的, 却被 clampPlay 挡在活动矩形外(不可见的空气墙)。现在统一为整张地图外框,
 // 楼体/立柱/核心筒全部由碰撞盒精确判定: 人(半径 0.36)能从柱间与楼间缝隙穿过, 体型更大的 Boss 过不去。
 let PLAY_RECTS=[[-131.6,-131.6,131.6,131.6]];
+// 东西大道尽头施工围挡后面的荒地口袋: 正面是 3.8m 围挡, 两侧是封口楼的开放柱廊(柱间可走) —— 不加侧围挡的话
+// 玩家能沿柱廊绕到正面围挡的端部后面走进荒地(越界)。这里再给一道判定: [x0,z0,x1,z1, 越界时退回的 x(围挡朝城内一侧)]
+const BARRIER_RECTS=[[121.3,-14,132,14,120.9],[-132,-14,-121.3,14,-120.9]];
+function behindBarrier(x,z){
+  for(let i=0;i<BARRIER_RECTS.length;i++){const r=BARRIER_RECTS[i];if(x>r[0]&&x<r[2]&&z>r[1]&&z<r[3])return true;}
+  return false;
+}
+function inBounds(x,z){
+  for(let i=0;i<PLAY_RECTS.length;i++){const r=PLAY_RECTS[i];if(x>=r[0]&&x<=r[2]&&z>=r[1]&&z<=r[3])return !behindBarrier(x,z);}
+  return false;
+}
 function clampPlay(p){
+  // 围挡后的荒地口袋: 物理围挡之外再加一道兜底判定, 任何路径都进不去(万一被放进去就退回围挡前的街面)
+  for(let i=0;i<BARRIER_RECTS.length;i++){const r=BARRIER_RECTS[i];if(p.x>r[0]&&p.x<r[2]&&p.z>r[1]&&p.z<r[3])p.x=r[4];}
   for(let i=0;i<PLAY_RECTS.length;i++){const r=PLAY_RECTS[i];if(p.x>=r[0]&&p.x<=r[2]&&p.z>=r[1]&&p.z<=r[3])return;}
   let best=1e18,bx=p.x,bz=p.z;
   for(let i=0;i<PLAY_RECTS.length;i++){
@@ -8804,6 +8817,13 @@ function buildDistricts(){
       dBox(d,neon,-14,14,120.84,120.92,3.8,3.9,{collide:false});
       for(const u of [-10.5,-3.6,3.6,10.5])dBox(d,M.metal,u-0.13,u+0.13,120.76,120.9,0,4.0,{collide:false});
       {const a=dPt(d,0,120.84),n=dDir(d,0,-1);addSign('前方施工','#ffb020',false,a[0],2.45,a[1],Math.atan2(n[0],n[1]),6.4,1.4,false);}
+      // 两侧封口楼底层是开放柱廊(柱间可走): 不加侧围挡的话玩家能沿柱廊绕到正面围挡的端部后面, 走进围挡后的荒地口袋(越界)。
+      // 沿 u=±14 各加一道 3.8 m 侧围挡(v=121.3..132), 与正面围挡连成一体, 口袋彻底封死(BARRIER_RECTS 与之一致)。
+      for(const sg of [-1,1]){
+        const u0=sg>0?13.65:-14,u1=sg>0?14:-13.65;
+        dBox(d,M.metalDark,u0,u1,121.3,132,0,3.8,{ut:1,vt:1,noNav:true});
+        dBox(d,neon,u0-0.02,u1+0.02,121.3,132,3.8,3.9,{collide:false});
+      }
     }
     // ---- 活动范围 / 出生点 / 补给
     {const g=d.gate,r=dRect(d,g[0],g[1],65.4,120);PLAY_RECTS.push([r[0],r[2],r[1],r[3]]);}     // 门洞 + 大道
@@ -13402,7 +13422,7 @@ function initTouch(){
 
 const ON={
   active:false,mode:null,paused:false,joining:false,joinT:0,wantJoin:null,
-  ws:null,connected:false,conn:'off',pingAcc:0,pingAt:0,rtt:0,
+  ws:null,connected:false,conn:'off',pingAcc:0,pingAt:0,rtt:0,rttRaw:0,rttOk:false,rttShown:-1,pingShown:new Map(),sid:'',rejoining:false,rejoinFlag:false,
   pid:0,name:'',guest:true,admin:false,token:'',stats:null,kind:'human',myBid:0,
   lobbyOpen:false,robotOpen:false,adminMode:false,tabDown:false,sbT:0,
   authMode:'login',authPending:false,authReq:0,authSeq:0,restSec:30,
@@ -13483,10 +13503,36 @@ function olSend(o){
   if(!ON.ws||ON.ws.readyState!==1)return false;
   try{ON.ws.send(JSON.stringify(o));return true;}catch(e){return false;}
 }
+// 客户端会话 id: 断线重连(同一标签页 / 同一页面生命周期)时让服务器认出是同一个人, 沿用 pid / 名称 / 战绩
+function olSid(){
+  if(ON.sid)return ON.sid;
+  let s=null;
+  try{s=sessionStorage.getItem('rd_online_sid');}catch(e){}
+  if(!s){s=Math.random().toString(36).slice(2,10)+Date.now().toString(36)+Math.random().toString(36).slice(2,10);try{sessionStorage.setItem('rd_online_sid',s);}catch(e){}}
+  ON.sid=s;return s;
+}
 function olPing(){
   if(!ON.connected||ON.pingAt)return;
   ON.pingAt=performance.now();
   olSend({t:'ping',ts:Date.now()});
+}
+// 客户端主动 ping 的 RTT: 原始采样存 rttRaw, 平滑值(EMA)存 rtt; 首次采样前 rttOk=false → HUD 显示 —
+// 显示值再过一道死区(变化不超过 max(3ms, 12%) 不动), 避免即时 pong 时 0/1ms 抖动让 HUD 每秒跳
+function olRttSample(ms){
+  ms=Math.max(0,Math.round(ms));
+  ON.rttRaw=ms;
+  ON.rtt=ON.rttOk?Math.round(ON.rtt*0.6+ms*0.4):ms;
+  ON.rttOk=true;
+  if(ON.rttShown<0||Math.abs(ON.rtt-ON.rttShown)>Math.max(3,ON.rttShown*0.12))ON.rttShown=ON.rtt;
+}
+function olRttReset(){ON.rtt=0;ON.rttRaw=0;ON.rttOk=false;ON.rttShown=-1;ON.pingAt=0;ON.pingAcc=0;}
+// 名单/计分板延迟列: 未采样(null)显示 —; 自己的行优先用客户端平滑 RTT; 其他人的服务端采样同样过死区防抖
+function olPingText(pid,ping,me){
+  if(me&&ON.rttOk)return ON.rttShown+'ms';
+  if(ping===null||ping===undefined||!(ping>=0))return '—';
+  let v=ON.pingShown.get(pid);
+  if(v===undefined||Math.abs(ping-v)>Math.max(3,v*0.12)){v=Math.round(ping);ON.pingShown.set(pid,v);}
+  return v+'ms';
 }
 function onlineConnect(){
   if(ON.ws&&(ON.ws.readyState===0||ON.ws.readyState===1))return;
@@ -13496,9 +13542,9 @@ function onlineConnect(){
   ON.ws=ws;
   ws.onopen=function(){
     if(ON.ws!==ws)return;
-    ON.connected=true;olSetConn('on');ON.pingAcc=0;ON.pingAt=0;
+    ON.connected=true;olSetConn('on');olRttReset();
     if(ON.token)olSend({t:'resume',token:ON.token});
-    if(ON.wantJoin){const j=ON.wantJoin;ON.wantJoin=null;olSend({t:'join',team:j.team,kind:j.kind});}
+    if(ON.wantJoin){const j=ON.wantJoin;ON.wantJoin=null;olSend({t:'join',team:j.team,kind:j.kind,sid:olSid()});}
   };
   ws.onmessage=function(ev){
     if(ON.ws!==ws)return;
@@ -13507,12 +13553,13 @@ function onlineConnect(){
   };
   ws.onclose=function(){
     if(ON.ws!==ws)return;
-    ON.ws=null;ON.connected=false;ON.rtt=0;ON.pingAt=0;
+    ON.ws=null;ON.connected=false;olRttReset();
     if(ON.authPending){ON.authPending=false;ON.authReq=0;const am=$('ol-auth-msg');if(am){am.className='ol-msg';am.textContent='连接断开，请重试';}}
     olSetConn('off');
     const inGame=ON.active||ON.adminMode;
     if(inGame){
       ON.wantJoin={team:ON.mode==='admin'?'admin':(ON.mode==='robot'?'robot':'human'),kind:ON.kind};
+      ON.rejoining=true;   // 重连成功后在 olOnJoined / olStartAdmin 里保留个人曲目(follow=false), 不再强制同步房间曲目
       ON.reconnectT=2.0;
       olFeed('sys','与服务器的连接断开 · 正在重连…');
     }else if(ON.lobbyOpen||ON.robotOpen){
@@ -13531,7 +13578,7 @@ function onlineDisconnect(){
 function olOnMsg(m){
   const t=m.t;
   if(t==='ping'){olSend({t:'pong',ts:m.ts});return;}
-  if(t==='pong'){if(ON.pingAt){ON.rtt=Math.max(0,Math.round(performance.now()-ON.pingAt));ON.pingAt=0;}return;}
+  if(t==='pong'){if(ON.pingAt){olRttSample(performance.now()-ON.pingAt);ON.pingAt=0;}return;}
   if(t==='auth'){olOnAuth(m);return;}
   if(t==='joined'){olOnJoined(m);return;}
   if(t==='roster'){olOnRoster(m);return;}
@@ -13585,6 +13632,9 @@ function olOnRoster(m){
 function olOnJoined(m){
   ON.joining=false;ON.joinT=0;ON.wantJoin=null;
   if(!m.ok){olJoinErr(m.err||'加入失败');return;}
+  // 断线重连(ON.rejoining)时保留玩家自己的曲目与 follow=false; 只有全新加入才同步房间曲目
+  const rejoin=!!ON.rejoining;ON.rejoining=false;ON.rejoinFlag=rejoin;
+  ON.pingShown.clear();
   const you=m.you||{};
   ON.pid=you.pid|0;ON.name=you.name||ON.name||'玩家';ON.guest=!!you.guest;
   ON.wave=m.wave||1;ON.phase=m.phase||'rest';ON.phaseEnd=0;
@@ -13596,8 +13646,10 @@ function olOnJoined(m){
   if(you.team==='admin'){olStartAdmin();return;}
   ON.active=true;ON.paused=false;ON.adminMode=false;ON.supCool=0;
   ON.hitBosses.clear();ON.delayedFx.length=0;
-  ON.followRoom=true;
-  if(ON.roster&&ON.roster.cfg&&ON.roster.cfg.musicTrack!==undefined)olApplyRoomTrack(ON.roster.cfg.musicTrack,true);
+  if(!rejoin){
+    ON.followRoom=true;
+    if(ON.roster&&ON.roster.cfg&&ON.roster.cfg.musicTrack!==undefined)olApplyRoomTrack(ON.roster.cfg.musicTrack,true);
+  }
   if(ON.stationRoot)ON.stationRoot.visible=true;
   $('admin-panel').classList.add('hidden');
   $('online-pause').classList.add('hidden');
@@ -13669,7 +13721,7 @@ function olOnEv(m){
     if(ON.mode==='human')radio('指挥部',nm+' 进入战场！第 3 波起每 3 波会出现 2 台 Boss,数量固定,每档血量 +10%；它的攻击力是机械犬的十倍,别在开阔地硬拼；进楼能躲开它本体,但它会召集机器狗和无人机封门。');
     return;
   }
-  if(e==='music'){olApplyRoomTrack(m.track);if(ON.adminMode){const el=$('ap-music');if(el&&document.activeElement!==el&&el.dataset.dirty!=='1')el.value=String(clamp(ON.roomTrack|0,0,5));}return;}
+  if(e==='music'){olApplyRoomTrack(m.track,!!m.force);if(ON.adminMode){const el=$('ap-music');if(el&&document.activeElement!==el&&el.dataset.dirty!=='1')el.value=String(clamp(ON.roomTrack|0,0,5));}return;}
   if(e==='admack'){
     if(m.cmd==='setmusic'&&m.ok){
       const el=$('ap-music');if(el)delete el.dataset.dirty;
@@ -14735,7 +14787,7 @@ function olRenderScoreboard(){
   const hs=m.humans.slice().sort((a,b)=>b.score-a.score||b.kills-a.kills);
   $('sb-humans').innerHTML=hs.length?hs.map(h=>{
     const me=(ON.mode==='human'&&h.id===ON.pid);
-    return '<div class="sb-row'+(h.alive?'':' dead')+(me?' me':'')+'"><span class="nm">'+olEsc(h.name)+(h.reg?'<em class="reg">注册</em>':'')+(me?'<em class="reg" style="border-color:rgba(25,211,255,.6);color:#9fe9ff">你</em>':'')+'</span><span>'+h.kills+'</span><span>'+h.deaths+'</span><span>'+h.score+'</span><span class="'+(h.alive?'':'rst')+'">'+(h.alive?'存活':'阵亡 '+h.rs.toFixed(1)+'s')+'</span><span>'+(h.ping||0)+'ms</span></div>';
+    return '<div class="sb-row'+(h.alive?'':' dead')+(me?' me':'')+'"><span class="nm">'+olEsc(h.name)+(h.reg?'<em class="reg">注册</em>':'')+(me?'<em class="reg" style="border-color:rgba(25,211,255,.6);color:#9fe9ff">你</em>':'')+'</span><span>'+h.kills+'</span><span>'+h.deaths+'</span><span>'+h.score+'</span><span class="'+(h.alive?'':'rst')+'">'+(h.alive?'存活':'阵亡 '+h.rs.toFixed(1)+'s')+'</span><span>'+olPingText(h.id,h.ping,me)+'</span></div>';
   }).join(''):'<div class="sb-empty">暂无人类抵抗军</div>';
   const rs=m.robots.slice().sort((a,b)=>b.score-a.score||b.kills-a.kills);
   $('sb-robots').innerHTML=rs.length?rs.map(r=>{
@@ -14847,8 +14899,11 @@ emp=function(){
 function olStartAdmin(){
   ON.mode='admin';ON.kind='admin';ON.adminMode=true;ON.active=false;ON.paused=false;ON.pid=0;ON.myBid=0;ON.rb=null;ON.tabDown=false;
   ON.hitBosses.clear();ON.delayedFx.length=0;
-  ON.followRoom=true;
-  if(ON.roster&&ON.roster.cfg&&ON.roster.cfg.musicTrack!==undefined)olApplyRoomTrack(ON.roster.cfg.musicTrack,true);
+  const rejoin=!!ON.rejoinFlag;ON.rejoinFlag=false;
+  if(!rejoin){
+    ON.followRoom=true;
+    if(ON.roster&&ON.roster.cfg&&ON.roster.cfg.musicTrack!==undefined)olApplyRoomTrack(ON.roster.cfg.musicTrack,true);
+  }
   ON.acam={x:0,y:86,z:98,yaw:0,pitch:-0.72,speed:28};
   ON.amdx=0;ON.amdy=0;ON.adrag=false;
   olClearProxies();try{clearEnemies();}catch(e){}
@@ -14906,7 +14961,7 @@ function olUpdateAdminPanel(force){
   let html='';
   for(const p of rows){
     const tg=p.team==='h'?'人类':(p.kind==='drone'?'无人机':'机械狗');
-    html+='<div class="ap-pl"><span class="nm">'+olEsc(p.name)+'</span><span class="tg '+p.team+'">'+tg+'</span><span class="st">'+(p.alive?('K'+p.k+' D'+p.d+' P'+(p.ping||0)):('阵亡 '+p.rs.toFixed(0)+'s'))+'</span><button data-kick="'+p.pid+'">踢出</button></div>';
+    html+='<div class="ap-pl"><span class="nm">'+olEsc(p.name)+'</span><span class="tg '+p.team+'">'+tg+'</span><span class="st">'+(p.alive?('K'+p.k+' D'+p.d+' P'+olPingText(p.pid,p.ping,false)):('阵亡 '+p.rs.toFixed(0)+'s'))+'</span><button data-kick="'+p.pid+'">踢出</button></div>';
   }
   if(!rows.length)html='<div class="sb-empty" style="padding:8px 0;font-size:12px;color:#8fb6cf">暂无玩家</div>';
   if(html!==ON.apHtml){ON.apHtml=html;$('ap-players').innerHTML=html;}
@@ -14979,7 +15034,7 @@ function olCleanupWorld(){
   ON.supCool=0;ON.rbFp=false;
   ON.hitBosses.clear();ON.delayedFx.length=0;
   // 离开联机/退出观察: 恢复玩家自己设置里选的曲目(战斗中默认跟随房间曲目, 也可在设置里自选个人曲目)
-  ON.roomTrack=null;ON.followRoom=true;
+  ON.roomTrack=null;ON.followRoom=true;ON.rejoining=false;ON.rejoinFlag=false;ON.pingShown.clear();
   if(typeof AU.setTrack==='function')AU.setTrack(clamp((S&&S.track!==undefined?S.track:0)|0,0,5));
   if(typeof syncSettings==='function')syncSettings();
   try{resetPickups();}catch(e){}   // 清掉联机中掉落的武器(光剑拾取物)并恢复单机固定补给点
@@ -15114,11 +15169,11 @@ function olJoin(team,kind){
   if(team==='admin'&&!ON.admin){olJoinErr('需要管理员账号登录');return;}
   if(team==='robot')kind=(kind==='drone')?'drone':'dog';
   try{AU.init();}catch(e){}
-  ON.joining=true;ON.joinT=5.0;
+  ON.joining=true;ON.joinT=5.0;ON.rejoining=false;   // 全新加入: 成功后同步房间曲目
   if(ON.robotOpen){const el=$('rb-err');if(el)el.textContent='正在接入机器大军…';}
   else{const el=$('ol-err');if(el)el.textContent='正在加入战场…';}
   if(ON.connected&&ON.ws){
-    olSend({t:'join',team:team,kind:kind||''});
+    olSend({t:'join',team:team,kind:kind||'',sid:olSid()});
   }else{
     ON.wantJoin={team:team,kind:kind||''};
     onlineConnect();
@@ -16015,7 +16070,7 @@ async function boot(){
   }
 }
 // 调试 / 自动化测试接口
-window.NB={G,player,ENEMIES,relays,keys,mouse,S,AU,TRACKS,NAV,WEAPONS,WS,saber,pickups,GUNS,colliders,BLD,BLDS,MAPRECT,SPAWN_PTS,PLAY_RECTS,
+window.NB={G,player,ENEMIES,relays,keys,mouse,S,AU,TRACKS,NAV,WEAPONS,WS,saber,pickups,GUNS,colliders,BLD,BLDS,MAPRECT,SPAWN_PTS,PLAY_RECTS,BARRIER_RECTS,behindBarrier,inBounds,clampPlay,collideXZ,groundAt,
   get curW(){return curW;},
   saberConst:{MAX:SABER_MAX,LEN:SABER_LEN,LABEL:SABER_LABEL,DRAIN:SABER_DRAIN,HIT_COST:SABER_HIT_COST,DMG:SABER_DMG},
   online:ON,
