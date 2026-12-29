@@ -16,15 +16,20 @@ const r3 = v => Math.round(v * 1000) / 1000;
 
 const CFG_DEF = { maxHumans: 20, baseDogs: 4, incDogs: 2, baseDrones: 2, incDrones: 1, maxBots: 80, bossEvery: 5, musicTrack: 0 };
 // Boss(特斯拉=kind2 / 宇树=kind3): 血量与攻击力都是机器狗的 10 倍; 速度极快; 体积是人的两倍(半径 0.85 高 3.2)
+// 攻击双模式: 近身直接殴打(meleeR / meleeDmg) + 远程武器(gunR / gunDmg: 特斯拉=电弧, 宇树=肩载能量炮)
 const BOT_DEF = {
   DOG: { hp: 150, armor: 60, speedPatrol: 2.6, speedHunt: 5.4, lungeDmg: 38, mgDmg: 5, mgMax: 300 },
   DRONE: { hp: 60, armor: 0, speedPatrol: 4.0, speedHunt: 9.5, boltDmg: 7 },
-  TESLA: { hp: 1500, armor: 600, speedPatrol: 3.8, speedHunt: 10.4, atkDmg: 380, lungeDmg: 380, range: 9.5, radius: 0.85, height: 3.2 },
-  UNITREE: { hp: 1500, armor: 600, speedPatrol: 4.0, speedHunt: 10.8, atkDmg: 380, lungeDmg: 380, range: 4.6, radius: 0.85, height: 3.2 }
+  TESLA: { hp: 1500, armor: 600, speedPatrol: 3.8, speedHunt: 10.8, atkDmg: 380, lungeDmg: 380, range: 9.5, radius: 0.85, height: 3.2, meleeR: 3.2, meleeDmg: 380, gunR: 9.5, gunDmg: 380 },
+  UNITREE: { hp: 1500, armor: 600, speedPatrol: 4.0, speedHunt: 11.2, atkDmg: 380, lungeDmg: 380, range: 4.6, radius: 0.85, height: 3.2, meleeR: 4.6, meleeDmg: 380, gunR: 12.5, gunDmg: 220 }
 };
+// Boss 碰撞半径(按体积, 直径 1.6m): 1.28m 宽的柱廊/窄缝钻不过去, 3.1m 楼门 / 街道都能过
+const BOSS_R = 0.8;
+// 可一跃而过的矮楼上限: 2 层楼高(含女儿墙)以内
+const BOSS_LEAP_MAXH = 9.6;
 const BOSS_KINDS = [2, 3];
 const BOSS_NAME = { 2: '特斯拉机器人', 3: '宇树机器人' };
-const TRACK_NAMES = ['经典 · 霓虹脉冲', '未来 · 赛博合成波', '朋克 · 街头暴走', '沙土末日 · 荒原回响', '激昂 · 破阵燃战', '暗潮工业 · 钢铁深渊'];
+const TRACK_NAMES = ['科幻 · 深空脉冲', '未来 · 赛博合成波', '朋克 · 街头暴走', '沙土末日 · 荒原回响', '激昂 · 破阵燃战', '暗潮工业 · 钢铁深渊'];
 // 街道固定弹药补给点(与单机 PICKUP_DEF 的弹药箱位置一致)
 const STREET_STATIONS = [[3.5, 0, 48], [-12, 0, -12], [41, 0, -28], [-26, 0, 46], [32.5, 0, 24]];
 
@@ -1188,9 +1193,9 @@ class Room {
   }
 
   // ============================ Boss(特斯拉=kind2 / 宇树=kind3) ============================
-  // Boss 碰撞: 高 0.35~2.15m 的粗胖体积(可通过 2.3m 门洞/电梯门), 忽略 1.35m 以下的矮道具(直接跨过)
+  // Boss 碰撞: 高 0.35~2.15m 的粗胖体积(半径默认 BOSS_R=0.8, 窄柱廊/窄缝过不去), 忽略 1.35m 以下的矮道具(直接跨过)
   bossBlocked(x, y, z, r) {
-    r = r || 0.45;
+    r = r || BOSS_R;
     const y0 = y + 0.35, y1 = y + 2.15, h = this.hash, hn = this.hn, hs = this.hs, cols = this.cols;
     const ix0 = clamp(Math.floor((x - r - this.hox) / hs), 0, hn - 1), ix1 = clamp(Math.floor((x + r - this.hox) / hs), 0, hn - 1);
     const iz0 = clamp(Math.floor((z - r - this.hoz) / hs), 0, hn - 1), iz1 = clamp(Math.floor((z + r - this.hoz) / hs), 0, hn - 1);
@@ -1219,16 +1224,16 @@ class Room {
       dx = gx - b.x; dz = gz - b.z; const d = Math.hypot(dx, dz);
       if (d < 0.03) break;
       const ux = dx / d, uz = dz / d;
-      if (!this.bossBlocked(b.x + ux * s, b.y, b.z + uz * s, 0.45)) { b.x += ux * s; b.z += uz * s; moved += s; }
+      if (!this.bossBlocked(b.x + ux * s, b.y, b.z + uz * s)) { b.x += ux * s; b.z += uz * s; moved += s; }
       else {
-        const canX = Math.abs(ux) > 1e-3 && !this.bossBlocked(b.x + ux * s, b.y, b.z, 0.45);
-        const canZ = Math.abs(uz) > 1e-3 && !this.bossBlocked(b.x, b.y, b.z + uz * s, 0.45);
+        const canX = Math.abs(ux) > 1e-3 && !this.bossBlocked(b.x + ux * s, b.y, b.z);
+        const canZ = Math.abs(uz) > 1e-3 && !this.bossBlocked(b.x, b.y, b.z + uz * s);
         if (canX && (!canZ || Math.abs(ux) >= Math.abs(uz))) { b.x += ux * s; moved += s * Math.abs(ux); }
         else if (canZ) { b.z += uz * s; moved += s * Math.abs(uz); }
         else {
           // 正面挡住: 沿轨道方向切向滑一步绕开障碍(固定绕行方向避免来回振荡)
           const sgn = b.orbitDir || 1, tx = -uz * sgn, tz = ux * sgn;
-          if (!this.bossBlocked(b.x + tx * s, b.y, b.z + tz * s, 0.45)) { b.x += tx * s; b.z += tz * s; moved += s * 0.4; }
+          if (!this.bossBlocked(b.x + tx * s, b.y, b.z + tz * s)) { b.x += tx * s; b.z += tz * s; moved += s * 0.4; }
           else break;
         }
       }
@@ -1272,6 +1277,76 @@ class Room {
       }
     }
     return null;
+  }
+  // 翻越矮楼(2 层以内, h ≤ BOSS_LEAP_MAXH): 目标在矮楼另一侧时, 沿"Boss→目标"直线找挡路的矮楼群,
+  // 助跑 6m 后在楼前起跳、越过高点落在楼后 4.6m 处; 起跳/落点/空中走廊都必须合法, 且落点明显更接近目标。
+  // 返回以当前 Boss 位置为参考的射线参数(sa/sb/c0/c1 为沿 Boss→目标 方向的距离), 触发时再按实际起跳点换算。
+  bossLeapPlan(b, tx, tz) {
+    const dx = tx - b.x, dz = tz - b.z, dist = Math.hypot(dx, dz);
+    if (dist < 7 || dist > 48) return null;
+    const ux = dx / dist, uz = dz / dist, bs = this.blds;
+    // 射线(从 Boss 出发, 长 dist)与建筑占地外扩 m 的相交区间
+    const seg = (q, m) => {
+      const x0 = q[0] - m, x1 = q[1] + m, z0 = q[2] - m, z1 = q[3] + m;
+      let t0 = 0, t1 = dist;
+      if (Math.abs(ux) < 1e-6) { if (b.x < x0 || b.x > x1) return null; }
+      else { let a = (x0 - b.x) / ux, c = (x1 - b.x) / ux; if (a > c) { const w = a; a = c; c = w; } if (a > t0) t0 = a; if (c < t1) t1 = c; }
+      if (Math.abs(uz) < 1e-6) { if (b.z < z0 || b.z > z1) return null; }
+      else { let a = (z0 - b.z) / uz, c = (z1 - b.z) / uz; if (a > c) { const w = a; a = c; c = w; } if (a > t0) t0 = a; if (c < t1) t1 = c; }
+      return t0 < t1 ? [t0, t1] : null;
+    };
+    let iv = null;
+    for (let i = 0; i < bs.length; i++) {
+      const q = bs[i]; if (q[4] > BOSS_LEAP_MAXH) continue;
+      const s = seg(q, 0.35); if (!s) continue;
+      (iv || (iv = [])).push([s[0], s[1], q[4]]);
+    }
+    if (!iv) return null;
+    iv.sort((a, c) => a[0] - c[0]);
+    const groups = [];
+    for (const s of iv) {
+      const g = groups[groups.length - 1];
+      if (g && s[0] <= g.t1 + 2.2) { if (s[1] > g.t1) g.t1 = s[1]; if (s[2] > g.top) g.top = s[2]; }
+      else groups.push({ t0: s[0], t1: s[1], top: s[2] });
+    }
+    const RUN = 6.0, LAND = 4.6;
+    for (const g of groups) {
+      if (g.t0 < 0.3 || g.t1 > dist - 0.8) continue;
+      const sa = g.t0 >= RUN + 0.6 ? g.t0 - RUN : 0;
+      const sb = g.t1 + LAND;
+      if (sb > dist + 2.0) continue;
+      const sx = b.x + ux * sa, sz = b.z + uz * sa, lx = b.x + ux * sb, lz = b.z + uz * sb;
+      if (Math.abs(sx) > 130 || Math.abs(sz) > 130 || Math.abs(lx) > 130 || Math.abs(lz) > 130) continue;
+      if (sa > 0 && (this.insideBld(sx, sz, 0.55) || this.bossBlocked(sx, 0, sz, BOSS_R))) continue;
+      if (this.insideBld(lx, lz, 0.9) || this.bossBlocked(lx, 0, lz, BOSS_R)) continue;
+      if (Math.hypot(tx - lx, tz - lz) > Math.hypot(tx - sx, tz - sz) - 1.5) continue;
+      // 空中走廊 [sa, sb]: 不能穿过更高的楼; 沿途矮楼取最大高度作为翻越高点
+      let top = g.top, clear = true;
+      for (let j = 0; j < bs.length; j++) {
+        const r = bs[j], s = seg(r, 0.3); if (!s) continue;
+        if (s[1] < sa + 0.3 || s[0] > sb - 0.3) continue;
+        if (r[4] > BOSS_LEAP_MAXH) { clear = false; break; }
+        if (r[4] > top) top = r[4];
+      }
+      if (!clear) continue;
+      return { sx, sz, lx, lz, top, sa, sb, c0: g.t0, c1: g.t1, ux, uz, refX: b.x, refZ: b.z };
+    }
+    return null;
+  }
+  // 起跳(翻越矮楼): 以实际起跳点为 A、规划落点为 B, 用三段式时间曲线驱动(升空/越顶平飞/下落)
+  bossLeapStart(b, lp, ax, ahead) {
+    const jl = Math.max(1.5, lp.sb - ax);                                   // 起跳点到落点的水平距离
+    const riseDist = Math.max(0.28, ahead - 0.12), H = Math.max(3.2, lp.top + 1.9);
+    const Tr = clamp(riseDist / 9.5, 0.26, 0.52), Tf = 0.42;
+    const d1 = Math.max(0.25, riseDist), d3 = Math.min(4.4, jl * 0.35), d2 = Math.max(0.3, jl - d1 - d3);
+    const Tc = Math.max(0.32, d2 / 16.5), dur = Tr + Tc + Tf;
+    b.jumpA = { x: b.x, y: b.y, z: b.z };
+    b.jumpB = { x: lp.refX + lp.ux * lp.sb, y: 0, z: lp.refZ + lp.uz * lp.sb };
+    b.jumpT = dur; b.jumpDur = dur; b.jumpArc = H; b.jumpLow = 1;
+    b.jumpTr = Tr; b.jumpTc = Tc; b.jumpTf = Tf; b.jumpD1 = d1; b.jumpD2 = d2; b.jumpD3 = d3;
+    b.route = null; b.repathT = 0; b.bsub = null; b.stuckT = 0;
+    b.yaw = Math.atan2(b.jumpB.x - b.x, b.jumpB.z - b.z);
+    this.ev({ e: 'fx', f: 'bossjump', id: b.bid, kind: b.kind === 2 ? 'tesla' : 'unitree', low: 1, du: r2(dur), h: r2(lp.top), x: r2(b.x), y: r2(b.y), z: r2(b.z), tx: r2(b.jumpB.x), ty: 0, tz: r2(b.jumpB.z), hit: 1 });
   }
   // 把目标点 (x,z) 吸附到与 compId 连通的最近自由格; 已连通则原样返回
   navSnapToComp(x, z, compId, maxR) {
@@ -1390,7 +1465,8 @@ class Room {
     return false;
   }
   // Boss 行走/跳窗/电梯/追出楼的总入口: 返回是否到达目标点附近
-  bossNavigate(b, px, py, pz, ti, tk, D, dt, now, speed) {
+  // noLeap=1: 禁止翻越矮楼(屋顶围攻/绕圈时用, 避免在楼两侧来回跳)
+  bossNavigate(b, px, py, pz, ti, tk, D, dt, now, speed, noLeap) {
     if (b.bsub === 'liftOut') {
       const lb = b.liftBi >= 0 ? b.liftBi : 0;
       this.bossLiftOut(b, lb, dt, speed);
@@ -1400,6 +1476,19 @@ class Room {
     if (ti < 0) {
       if (cur.bi >= 0) return this.bossExitBld(b, cur, dt, speed);
       if (b.bsub === 'enter' || b.bsub === 'lobby' || b.bsub === 'exit' || b.bsub === 'exitOut') { b.bsub = null; b.route = null; }
+      // 目标在 2 层矮楼另一侧: 冲过去翻越楼顶比绕路快(仅 h ≤ 9.6m 的矮楼可翻越)
+      if (b.jumpCd <= 0 && !noLeap) {
+        const lp = this.bossLeapPlan(b, px, pz);
+        if (lp) {
+          const ax = (b.x - lp.refX) * lp.ux + (b.z - lp.refZ) * lp.uz;      // 相对规划参考点沿射线的前进量
+          const ahead = lp.c0 - ax;                                         // 距矮楼入楼边缘的剩余距离
+          if (lp.sa <= 0.01 || Math.hypot(lp.sx - b.x, lp.sz - b.z) <= 1.05) {
+            this.bossLeapStart(b, lp, ax, ahead);
+            return false;
+          }
+          return this.bossStreetTo(b, lp.sx, lp.sz, dt, now, speed, 0.7);
+        }
+      }
       return this.bossStreetTo(b, px, pz, dt, now, speed, 0.9);
     }
     const tb = this.B[ti];
@@ -1459,24 +1548,31 @@ class Room {
     if (Math.hypot(b.x - tb.doorOut[0], b.z - tb.doorOut[1]) < 1.7) { b.bsub = 'enter'; return false; }
     return this.bossStreetTo(b, tb.doorOut[0], tb.doorOut[1], dt, now, speed, 1.1);
   }
-  // Boss 出手: 特斯拉=远程电弧(9.5m) / 宇树=近身重击(4.6m), 伤害 380(机器狗扑击 38 的 10 倍)
+  // Boss 出手: 两种模式 —— 近身直接殴打(melee: 重拳/臂击, 伤害 380) + 远程武器(gun: 特斯拉电弧 9.5m / 宇树肩载能量炮 12.5m)
   bossStrike(b, now) {
     const D = b.kind === 2 ? BOT_DEF.TESLA : BOT_DEF.UNITREE;
     const kind = b.kind === 2 ? 'tesla' : 'unitree';
+    const mode = b.atkMode === 'gun' ? 'gun' : (b.atkMode === 'melee' ? 'melee' : (b.kind === 2 ? 'gun' : 'melee'));
     const pid = b.atkPid; b.atkPid = 0;
     const h = pid ? this.humans.get(pid) : null;
-    const fx = b.x + Math.sin(b.yaw) * 1.1, fz = b.z + Math.cos(b.yaw) * 1.1, fromY = b.y + 2.15;
+    const fx = b.x + Math.sin(b.yaw) * (mode === 'melee' ? 1.35 : 1.1), fz = b.z + Math.cos(b.yaw) * (mode === 'melee' ? 1.35 : 1.1), fromY = b.y + (mode === 'melee' ? 1.85 : 2.15);
     let tx, ty, tz, hit = 0;
     if (h && h.alive) {
       tx = h.x; ty = h.y + 1.05; tz = h.z;
       const dh = Math.hypot(h.x - b.x, h.z - b.z), dy = Math.abs(h.y - b.y);
-      const rr = D.range + (b.kind === 3 ? 1.0 : 1.8), vr = b.kind === 2 ? 6.5 : 3.0;
-      if (dh <= rr && dy <= vr && (dh <= 3 || this.los(b.x, fromY, b.z, h.x, h.y + 1.05, h.z))) hit = 1;
+      if (mode === 'melee') {
+        // 殴打: 近身范围, 高度差 3m 内(同一层/半层台阶), 贴身不检查 LOS
+        const rr = D.meleeR + (b.kind === 3 ? 1.0 : 1.2);
+        if (dh <= rr && dy <= 3.0) hit = 1;
+      } else {
+        const rr = D.gunR + (b.kind === 3 ? 1.6 : 1.8), vr = 6.5;
+        if (dh <= rr && dy <= vr && (dh <= 3 || this.los(b.x, fromY, b.z, h.x, h.y + 1.05, h.z))) hit = 1;
+      }
     } else {
-      tx = fx + Math.sin(b.yaw) * 4; ty = b.y + 0.8; tz = fz + Math.cos(b.yaw) * 4;
+      tx = fx + Math.sin(b.yaw) * 4; ty = b.y + (mode === 'melee' ? 1.2 : 0.8); tz = fz + Math.cos(b.yaw) * 4;
     }
-    this.ev({ e: 'fx', f: 'bossatk', id: b.bid, kind, x: r2(fx), y: r2(fromY), z: r2(fz), tx: r2(tx), ty: r2(ty), tz: r2(tz), hit });
-    if (hit) this.damageHuman(h, D.atkDmg, { bot: b });
+    this.ev({ e: 'fx', f: 'bossatk', id: b.bid, kind, m: mode, x: r2(fx), y: r2(fromY), z: r2(fz), tx: r2(tx), ty: r2(ty), tz: r2(tz), hit, tp: hit && pid ? pid : 0 });
+    if (hit) this.damageHuman(h, mode === 'melee' ? D.meleeDmg : D.gunDmg, { bot: b });
   }
   // 人类躲到 Boss 去不了的地方(屋顶/高台/夹层): 绕外圈找突破口, 呼叫周围机械 + 定期召集机器狗/无人机, 不死等
   bossSiege(b, h, D, dt, now) {
@@ -1485,7 +1581,7 @@ class Room {
     const R0 = 6.5 + 2.5 * Math.sin((b.seed || 0) + (now / 1000) * 0.3);
     const px = cxz[0] + Math.cos(b.siegeA) * R0, pz = cxz[1] + Math.sin(b.siegeA) * R0;
     const g = this.outsidePoint(px, pz, 1.3);
-    this.bossNavigate(b, g[0], 0, g[1], -1, 0, D, dt, now, D.speedHunt);
+    this.bossNavigate(b, g[0], 0, g[1], -1, 0, D, dt, now, D.speedHunt, 1);
     // 每隔 3.5s 把人类真实位置发给 55m 内的狗 / 无人机, 让它们一起围攻
     if (now - (b.alertT2 || 0) > 3500) {
       b.alertT2 = now;
@@ -1532,19 +1628,30 @@ class Room {
     if (b.jumpCd > 0) b.jumpCd -= dt;
     if (b.liftCd > 0) b.liftCd -= dt;
     if (b.summonT > 0) b.summonT -= dt;
-    // 跳跃中(破窗跳 2 楼): 抛物线, 期间不攻击
+    // 跳跃中(破窗跳 2 楼 / 翻越矮楼): 期间不攻击
     if (b.jumpT > 0) {
       b.jumpT -= dt;
       const k = clamp(1 - b.jumpT / b.jumpDur, 0, 1);
       const A = b.jumpA, B = b.jumpB;
       if (A && B) {
-        b.x = A.x + (B.x - A.x) * k;
-        b.z = A.z + (B.z - A.z) * k;
-        b.y = A.y + (B.y - A.y) * k + 4 * (b.jumpArc || 2.2) * k * (1 - k);
+        if (b.jumpLow && b.jumpTr > 0 && b.jumpD3 > 0) {
+          // 翻越矮楼: 三段式轨迹 —— 快速升空(先快后慢) → 越顶平飞(略悬浮) → 下落(越来越快)
+          const t = k * b.jumpDur, Tr = b.jumpTr, Tc = b.jumpTc, Tf = b.jumpTf, H = b.jumpArc, T2 = b.jumpD1 + b.jumpD2, T3 = T2 + b.jumpD3;
+          let tl, yk;
+          if (t < Tr) { const u = t / Tr; yk = 1 - (1 - u) * (1 - u); tl = b.jumpD1 * u / T3; }
+          else if (t < Tr + Tc) { const u = (t - Tr) / Tc; yk = 1 + 0.07 * Math.sin(Math.PI * u); tl = (b.jumpD1 + b.jumpD2 * u) / T3; }
+          else { const u = clamp((t - Tr - Tc) / Tf, 0, 1); yk = 1 - u * u; tl = (T2 + b.jumpD3 * u) / T3; }
+          b.x = A.x + (B.x - A.x) * tl; b.z = A.z + (B.z - A.z) * tl;
+          b.y = A.y + (B.y - A.y) * tl + H * yk;
+        } else {
+          b.x = A.x + (B.x - A.x) * k;
+          b.z = A.z + (B.z - A.z) * k;
+          b.y = A.y + (B.y - A.y) * k + 4 * (b.jumpArc || 2.2) * k * (1 - k);
+        }
       }
       if (b.jumpT <= 0) {
         if (B) { b.x = B.x; b.z = B.z; b.y = B.y; }
-        b.jumpT = 0; b.jumpCd = 4.5; b.route = null; b.repathT = 0; b.bsub = null; b.stuckT = 0;
+        b.jumpT = 0; b.jumpCd = b.jumpLow ? 2.4 : 4.5; b.jumpLow = 0; b.route = null; b.repathT = 0; b.bsub = null; b.stuckT = 0;
       }
       return;
     }
@@ -1582,13 +1689,16 @@ class Room {
       b.lastSeen = { x: seen.x, y: seen.y, z: seen.z }; b.lastSeenT = now; b.alertT = now;
       if (now - (b.alertT2 || 0) > 3000) { b.alertT2 = now; this.alertNear(b.x, b.z, seen, 36, b.bid); }
     }
-    // 攻击判定: 只在直接看见目标且在攻击距离/高度内
+    // 攻击判定: 贴身优先直接殴打(melee); 不在近身但在武器射程且看得见 → 用武器(gun)
     if (seen && b.atkT <= 0) {
       const dh = Math.hypot(seen.x - b.x, seen.z - b.z), dy = Math.abs(seen.y - b.y);
-      const vr = b.kind === 2 ? 6.5 : 3.0;
-      if (dh <= D.range && dy <= vr && (dh <= 3 || this.los(b.x, b.y + 2.15, b.z, seen.x, seen.y + 1.1, seen.z))) {
-        b.atkT = (b.kind === 2 ? 1.7 : 1.15) + Math.random() * 0.4;
-        b.atkWind = b.kind === 2 ? 0.42 : 0.28;
+      let mode = null;
+      if (dh <= D.meleeR && dy <= 3.0) mode = 'melee';
+      else if (dh <= D.gunR && dy <= 6.5 && (dh <= 3 || this.los(b.x, b.y + 2.15, b.z, seen.x, seen.y + 1.1, seen.z))) mode = 'gun';
+      if (mode) {
+        b.atkT = (mode === 'gun' ? (b.kind === 2 ? 1.7 : 1.35) : (b.kind === 2 ? 1.35 : 1.15)) + Math.random() * 0.4;
+        b.atkWind = mode === 'gun' ? 0.42 : 0.28;
+        b.atkMode = mode;
         b.atkPid = seen.pid;
         const want = Math.atan2(seen.x - b.x, seen.z - b.z); let a = want - b.yaw; while (a > Math.PI) a -= TAU; while (a < -Math.PI) a += TAU;
         b.yaw += a * 0.6;

@@ -586,9 +586,9 @@ button.rb-unit:hover{border-color:#ff7a1a;background:linear-gradient(160deg,rgba
     <button data-adm="delDog">− 机器狗</button><button data-adm="delDrone">− 无人机</button>
   </div>
   <div class="ap-row wrap"><button data-adm="startwave">立即开波 / 重置</button><button data-adm="reset">重置到第 1 波</button></div>
-  <div class="ap-sec">房间背景音乐 <span>全房间统一 · 共 6 首</span></div>
-  <div class="ap-row"><select id="ap-music"><option value="0">经典 · 霓虹脉冲</option><option value="1">未来 · 赛博合成波</option><option value="2">朋克 · 街头暴走</option><option value="3">沙土末日 · 荒原回响</option><option value="4">激昂 · 破阵燃战</option><option value="5">暗潮工业 · 钢铁深渊</option></select><button data-adm="setmusic">应用音乐</button></div>
-  <div class="ap-keys">切换后全房间立即改播所选曲目；联机战斗中玩家设置里的「音乐曲目」由这里统一控制，离开联机后恢复各自的设置。</div>
+  <div class="ap-sec">房间背景音乐 <span>房间默认曲目 · 共 6 首</span></div>
+  <div class="ap-row"><select id="ap-music"><option value="0">科幻 · 深空脉冲</option><option value="1">未来 · 赛博合成波</option><option value="2">朋克 · 街头暴走</option><option value="3">沙土末日 · 荒原回响</option><option value="4">激昂 · 破阵燃战</option><option value="5">暗潮工业 · 钢铁深渊</option></select><button data-adm="setmusic">应用音乐</button></div>
+  <div class="ap-keys">切换后全房间立即改播所选曲目；玩家之后仍可在设置里自行切换个人曲目（管理员再次在这里切换时重新同步全房间），离开联机后恢复各自的设置。</div>
   <div class="ap-keys">鼠标左键拖动转视角 · WASD 飞行 · 空格上升 · C 下降 · Shift 加速</div>
   <div id="ap-msg" class="ol-msg" style="min-height:16px;margin-top:5px;color:#9fe9ff"></div>
   <div class="ap-sec">玩家列表 <span id="ap-pl-n"></span></div>
@@ -638,8 +638,8 @@ button.rb-unit:hover{border-color:#ff7a1a;background:linear-gradient(160deg,rgba
     <div class="row"><span>视野 FOV</span><input type="range" id="set-fov" min="60" max="100" step="1"><span class="val" id="val-fov"></span></div>
     <div class="row"><span>主音量</span><input type="range" id="set-vol" min="0" max="1" step="0.02"><span class="val" id="val-vol"></span></div>
     <div class="row"><span>背景音乐</span><div class="seg" id="seg-music"><button data-act="music-on">开</button><button data-act="music-off">关</button></div></div>
-    <div class="row"><span>音乐曲目</span><select id="set-track" style="flex:1;min-width:0;padding:5px 8px;background:#0c1724;color:#dff3ff;border:1px solid #2a4763;border-radius:6px;font:inherit;font-size:13px"><option value="0">经典 · 霓虹脉冲</option><option value="1">未来 · 赛博合成波</option><option value="2">朋克 · 街头暴走</option><option value="3">沙土末日 · 荒原回响</option><option value="4">激昂 · 破阵燃战</option><option value="5">暗潮工业 · 钢铁深渊</option></select></div>
-    <div class="subnote" id="track-note">6 首实时合成曲目可在设置里自由切换；联机战斗时以管理员选定的房间曲目为准。</div>
+    <div class="row"><span>音乐曲目</span><select id="set-track" style="flex:1;min-width:0;padding:5px 8px;background:#0c1724;color:#dff3ff;border:1px solid #2a4763;border-radius:6px;font:inherit;font-size:13px"><option value="0">科幻 · 深空脉冲</option><option value="1">未来 · 赛博合成波</option><option value="2">朋克 · 街头暴走</option><option value="3">沙土末日 · 荒原回响</option><option value="4">激昂 · 破阵燃战</option><option value="5">暗潮工业 · 钢铁深渊</option></select></div>
+    <div class="subnote" id="track-note">6 首实时合成曲目可自由切换；联机战斗中默认跟随房间曲目，也可在这里随时换成个人曲目（管理员再次切换时重新同步）。</div>
     <div class="note">画质会立即生效:「低」关闭阴影与全部后期(无环境光遮蔽 / 体积光束 / 辉光 / 冲击波折射,画面更平但最省)、渲染分辨率 85%;「中」为默认,完整后期 + 2048 阴影;「高」把阴影提到 4096、后期采样加密、渲染分辨率 1.5 倍。独立显卡建议「高」,集成显卡卡顿时选「低」。</div>
     <div class="btns"><button data-act="back" class="primary">返回</button></div>
   </div>
@@ -1747,7 +1747,19 @@ const AU={ctx:null,ok:false,intensity:0.2,nextBeat:0,beat:0,track:0,_spb:0.288,m
     this.noise=buf;
     // 背景音乐总线(开关只控制 musicBus; 延迟回声也走 musicBus, 不能直连 master, 否则关掉音乐后回声还在响)
     this.musicOn=S.music!==false;
-    this.musicBus=c.createGain(); this.musicBus.gain.value=this.musicOn?0.5:0; this.musicBus.connect(this.master);
+    this.musicBus=c.createGain(); this.musicBus.gain.value=this.musicOn?0.5:0;
+    // 音乐总线饱和/粘合: musicBus → 前级增益 → 软削波(WaveShaper) → master
+    // 纯振荡器合成的声音偏薄偏干, 软削波能在中频补出谐波肉感与一点粗粝的赛博质感(环境声走 ambBus, 音效直连 master, 都不受影响)
+    // 关闭音乐时 musicBus.gain=0, 下游饱和器输入为 0, 依然彻底静音
+    this._mpre=c.createGain(); this._mpre.gain.value=0.95; this._msat=auShaper(c,1.6,'2x');
+    this.musicBus.connect(this._mpre); this._mpre.connect(this._msat); this._msat.connect(this.master);
+    // 音乐专用混响发送总线(立体声卷积, 脉冲响应由 makeIR 代码生成, 零外部素材): 给铺底/钟琴/主旋律/琶音/扫频/金属敲击提供深空纵深感
+    // 鼓与低音不送混响(保持干声冲击力, 避免低频浑浊); 混响回送 musicBus, 关闭音乐时一同静音
+    this.revIn=c.createGain(); this.revIn.gain.value=1;
+    const conv=c.createConvolver(); conv.buffer=this.makeIR(2.6);
+    const revOut=c.createGain(); revOut.gain.value=4.2;   // Convolver 归一化后湿声很小, 这里补回到约 30% 的湿声比例
+    this.revIn.connect(conv); conv.connect(revOut); revOut.connect(this.musicBus);
+    this.reverb=this.revIn;
     this.ambBus=c.createGain(); this.ambBus.gain.value=0.9; this.ambBus.connect(this.master);
     this.delay=c.createDelay(1); this.delay.delayTime.value=0.36;
     const fb=c.createGain(); fb.gain.value=0.36; const dl=c.createBiquadFilter(); dl.type='lowpass'; dl.frequency.value=2400;
@@ -1798,6 +1810,21 @@ const AU={ctx:null,ok:false,intensity:0.2,nextBeat:0,beat:0,track:0,_spb:0.288,m
     if(c.createStereoPanner){ const p=c.createStereoPanner(); const rx=Math.cos(player.yaw), rz=-Math.sin(player.yaw); p.pan.value=clamp((dx*rx+dz*rz)/Math.max(1,d),-1,1)*0.8; g.connect(p); p.connect(this.master); }
     else g.connect(this.master);
     return g;
+  },
+  // 立体声混响脉冲响应(代码合成, 零素材): 指数衰减噪声 + 随时间变暗的阻尼低通 + 起始淡入(去咔哒); Convolver 会做能量归一化
+  makeIR(sec){
+    const c=this.ctx,sr=c.sampleRate,key=sr+':'+sec;
+    if(AU_IR[key])return AU_IR[key];
+    const n=Math.floor(sr*sec),buf=c.createBuffer(2,n,sr);
+    for(let ch=0;ch<2;ch++){
+      const d=buf.getChannelData(ch);let lp=0,seed=987654321+ch*7919;
+      for(let i=0;i<n;i++){
+        seed=(Math.imul(seed,1103515245)+12345)&0x7fffffff;const wn=seed/0x3fffffff-1,t=i/n;
+        lp+=(wn-lp)*(0.46-0.34*t);
+        d[i]=lp*Math.pow(1-t,2.3)*Math.min(1,i/(sr*0.015));
+      }
+    }
+    return AU_IR[key]=buf;
   },
   rifle(){ this.nburst(0.11,0.5,'bandpass',1900,0.8); this.tone('square',210,55,0.09,0.3); this.nburst(0.03,0.34,'highpass',5000,0.7); },
   mg(pos){ const b=this.at(pos); if(!b) return; this.nburst(0.06,0.4,'bandpass',2300,0.9,0,b); this.tone('square',190,70,0.05,0.22,0,b); this.nburst(0.02,0.26,'highpass',5200,0.8,0,b); },
@@ -1907,24 +1934,127 @@ const AU={ctx:null,ok:false,intensity:0.2,nextBeat:0,beat:0,track:0,_spb:0.288,m
     if(I>0.55&&st%4===0) this.tone('sine',120,38,0.16,0.5*I,when,this.musicBus);
   },
   // ---- 曲目通用合成部件 ----
-  pad(freqs,vol,when,dur,type,cut){
-    if(!this.ok)return;const c=this.ctx,t=c.currentTime+Math.max(0,when);
+  // 铺底和弦: 每个音 2 个轻微失谐振荡器 + 低八度三角波, 低通缓慢开合(LFO), 轻微立体声展宽, 可选延迟送出
+  pad(freqs,vol,when,dur,type,cut,send){
+    if(!this.ok)return;const c=this.ctx,t0=c.currentTime+Math.max(0,when),ty=type||'sawtooth',fc=cut||900,d=Math.max(0.2,dur||1);
+    let sg=null;if(send&&this.delay){sg=c.createGain();sg.gain.value=send;sg.connect(this.delay);}
     for(let k=0;k<freqs.length;k++){
-      const o=c.createOscillator(),l=c.createBiquadFilter(),g=c.createGain();
-      o.type=type||'sawtooth';o.frequency.value=freqs[k];o.detune.value=(k%2?6:-6);
-      l.type='lowpass';l.frequency.setValueAtTime((cut||900)*0.55,t);l.frequency.linearRampToValueAtTime(cut||900,t+dur*0.35);l.Q.value=0.8;
-      g.gain.setValueAtTime(0.0001,t);g.gain.linearRampToValueAtTime(vol,t+Math.min(0.45,dur*0.3));g.gain.setValueAtTime(vol,t+dur*0.72);g.gain.exponentialRampToValueAtTime(0.0001,t+dur);
-      o.connect(l);l.connect(g);g.connect(this.musicBus);o.start(t);o.stop(t+dur+0.05);
+      const f=freqs[k],l=c.createBiquadFilter(),g=c.createGain();
+      l.type='lowpass';l.Q.value=0.75;
+      l.frequency.setValueAtTime(Math.max(70,fc*0.42),t0);l.frequency.linearRampToValueAtTime(fc,t0+Math.min(1.0,d*0.32));l.frequency.linearRampToValueAtTime(Math.max(110,fc*0.7),t0+d);
+      if(c.createStereoPanner){const pn=c.createStereoPanner();pn.pan.value=freqs.length>1?((k/(freqs.length-1))*1.2-0.6)*0.55:0;l.connect(g);g.connect(pn);pn.connect(this.musicBus);if(sg)pn.connect(sg);}
+      else{l.connect(g);g.connect(this.musicBus);if(sg)g.connect(sg);}
+      if(this.reverb){const rg=c.createGain();rg.gain.value=0.36;g.connect(rg);rg.connect(this.reverb);}
+      g.gain.setValueAtTime(0.0001,t0);g.gain.linearRampToValueAtTime(vol*0.62,t0+Math.min(0.55,d*0.26));g.gain.setValueAtTime(vol*0.62,t0+d*0.72);g.gain.exponentialRampToValueAtTime(0.0001,t0+d);
+      for(let s=0;s<2;s++){
+        const o=c.createOscillator();o.type=ty;o.frequency.value=f;o.detune.value=(s?8:-8)+((k%3)-1)*2.2;
+        o.connect(l);o.start(t0);o.stop(t0+d+0.08);
+      }
+      const o2=c.createOscillator(),g2=c.createGain();o2.type='triangle';o2.frequency.value=f*0.5;g2.gain.value=0.40;o2.connect(g2);g2.connect(l);o2.start(t0);o2.stop(t0+d+0.08);
+      const lfo=c.createOscillator(),lg=c.createGain();lfo.type='sine';lfo.frequency.value=0.09+0.035*(k%3);lg.gain.value=fc*0.14;lfo.connect(lg);lg.connect(l.frequency);lfo.start(t0);lfo.stop(t0+d+0.08);
     }
   },
-  dKick(when,vol,f0,f1,dur){ this.tone('sine',f0||132,f1||42,dur||0.17,vol,when,this.musicBus); this.nburst(0.03,vol*0.32,'lowpass',220,1,when,this.musicBus); },
-  dSnare(when,vol){ this.nburst(0.13,vol,'bandpass',1900,0.7,when,this.musicBus,900); this.tone('triangle',190,120,0.09,vol*0.5,when,this.musicBus); },
+  dKick(when,vol,f0,f1,dur){
+    // 更强瞬态: 快速下潜的正弦主音 + 高频点击层 + 低频噪声层
+    const v=(vol||0.3)*1.35,f=f0||132,e=f1||44,d=dur||0.17;
+    this.tone('sine',f*1.35,e,d,v,when,this.musicBus);
+    this.nburst(0.014,v*0.5,'highpass',1800,0.8,when,this.musicBus);
+    this.nburst(0.036,v*0.42,'lowpass',260,1,when,this.musicBus);
+  },
+  dSnare(when,vol){
+    this.nburst(0.13,vol*1.12,'bandpass',1900,0.7,when,this.musicBus,900);
+    this.tone('triangle',200,120,0.1,vol*0.68,when,this.musicBus);
+    this.nburst(0.022,vol*0.45,'highpass',3600,0.7,when,this.musicBus);
+  },
   dHat(when,vol,open){ /* 踩镲“哒哒哒”高频噪声已移除(关闭音乐时听到的恼人节拍声就是它) */ },
-  pluck(f,vol,when,dur,type,cut,dest){
-    const c=this.ctx,t=c.currentTime+Math.max(0,when),o=c.createOscillator(),g=c.createGain(),l=c.createBiquadFilter();
-    o.type=type; o.frequency.value=f; l.type='lowpass'; l.frequency.setValueAtTime(cut,t); l.frequency.exponentialRampToValueAtTime(Math.max(80,cut*0.25),t+dur);
-    g.gain.setValueAtTime(0.0001,t); g.gain.linearRampToValueAtTime(vol,t+0.006); g.gain.exponentialRampToValueAtTime(0.0001,t+dur);
-    o.connect(l); l.connect(g); g.connect(dest||this.musicBus); o.start(t); o.stop(t+dur+0.03);
+  // 拨弦/和弦: 可选 drive(>1 时串软削波失真, 朋克强力和弦用) 与 pan(立体声展宽)
+  pluck(f,vol,when,dur,type,cut,dest,drive,pan){
+    const c=this.ctx,t=c.currentTime+Math.max(0,when),o=c.createOscillator(),g=c.createGain(),l=c.createBiquadFilter(),dst=dest||this.musicBus;
+    o.type=type; o.frequency.value=f; l.type='lowpass';
+    l.frequency.setValueAtTime(Math.min(9500,cut+(drive>1?drive*500:0)),t); l.frequency.exponentialRampToValueAtTime(Math.max(80,cut*(drive>1?0.42:0.25)),t+dur);
+    g.gain.setValueAtTime(0.0001,t); g.gain.linearRampToValueAtTime(vol*(drive>1?1.18:1),t+0.006); g.gain.exponentialRampToValueAtTime(0.0001,t+dur);
+    if(drive>1){ const ws=auShaper(c,drive,'2x'); o.connect(ws); ws.connect(l); } else o.connect(l);
+    l.connect(g);
+    if(pan&&c.createStereoPanner){ const pn=c.createStereoPanner(); pn.pan.value=pan; g.connect(pn); pn.connect(dst); } else g.connect(dst);
+    if(this.reverb){ const rg=c.createGain(); rg.gain.value=0.15; g.connect(rg); rg.connect(this.reverb); }
+    o.start(t); o.stop(t+dur+0.03);
+  },
+  // 共鸣低音(过载锯齿 + 正弦 sub + 低通包络): 赛博/合成波/工业曲目的驱动低音
+  bass(f,vol,when,dur,cut,q,dest){
+    if(!this.ok)return;const c=this.ctx,t=c.currentTime+Math.max(0,when),d=Math.max(0.06,dur||0.22),fc=cut||480,out=dest||this.musicBus;
+    const o=c.createOscillator(),g=c.createGain(),l=c.createBiquadFilter(),ws=auShaper(c,2.4,'2x');
+    o.type='sawtooth';o.frequency.value=f;
+    l.type='lowpass';l.Q.value=q||4.5;l.frequency.setValueAtTime(Math.min(9000,fc*2.4),t);l.frequency.exponentialRampToValueAtTime(Math.max(60,fc*0.5),t+d*0.9);
+    g.gain.setValueAtTime(0.0001,t);g.gain.linearRampToValueAtTime(vol*1.08,t+0.008);g.gain.setValueAtTime(vol*0.86,t+d*0.62);g.gain.exponentialRampToValueAtTime(0.0001,t+d);
+    o.connect(ws);ws.connect(l);l.connect(g);g.connect(out);o.start(t);o.stop(t+d+0.04);
+    const s=c.createOscillator(),sg=c.createGain();s.type='sine';s.frequency.value=f;
+    sg.gain.setValueAtTime(0.0001,t);sg.gain.linearRampToValueAtTime(vol*0.9,t+0.014);sg.gain.exponentialRampToValueAtTime(0.0001,t+d*0.95);
+    s.connect(sg);sg.connect(out);s.start(t);s.stop(t+d+0.04);
+  },
+  // 玻璃/钟琴质感 sci-fi 音色: 基音 + 两个泛音, 干声 + 延迟送出, 左右轻微交替展宽
+  bell(f,vol,when,dur,send){
+    if(!this.ok)return;const c=this.ctx,t=c.currentTime+Math.max(0,when),d=Math.max(0.08,dur||0.5);
+    const dry=c.createGain();dry.gain.value=0.62;
+    if(c.createStereoPanner){ const pn=c.createStereoPanner(); pn.pan.value=(this._bellPan=-(this._bellPan||0.2)); dry.connect(pn); pn.connect(this.musicBus); } else dry.connect(this.musicBus);
+    if(this.reverb){ const rg=c.createGain(); rg.gain.value=0.55; dry.connect(rg); rg.connect(this.reverb); }
+    let dg=null;if(this.delay&&send){dg=c.createGain();dg.gain.value=send;dg.connect(this.delay);}
+    const parts=[[1,1,1],[2.003,0.30,0.55],[3.012,0.11,0.38]];
+    for(const [m,a,life] of parts){
+      const o=c.createOscillator(),g=c.createGain();o.type='sine';o.frequency.value=f*m;
+      g.gain.setValueAtTime(0.0001,t);g.gain.linearRampToValueAtTime(vol*a,t+0.006);g.gain.exponentialRampToValueAtTime(0.0001,t+d*life);
+      o.connect(g);g.connect(dry);if(dg)g.connect(dg);o.start(t);o.stop(t+d+0.05);
+    }
+  },
+  // 主旋律合成 lead: 两个失谐振荡器左右展开 + 低通包络 + 轻微过载 + 延迟送出
+  lead(f,vol,when,dur,cut,type,send){
+    if(!this.ok)return;const c=this.ctx,t=c.currentTime+Math.max(0,when),d=Math.max(0.08,dur||0.5),fc=cut||2000;
+    const g=c.createGain(),l=c.createBiquadFilter(),ws=auShaper(c,1.35,'2x');l.type='lowpass';l.Q.value=1.1;
+    l.frequency.setValueAtTime(Math.min(9000,fc),t);l.frequency.exponentialRampToValueAtTime(Math.max(200,fc*0.55),t+d);
+    g.gain.setValueAtTime(0.0001,t);g.gain.linearRampToValueAtTime(vol*1.06,t+0.028);g.gain.setValueAtTime(vol*0.9,t+d*0.62);g.gain.exponentialRampToValueAtTime(0.0001,t+d);
+    l.connect(ws);ws.connect(g);g.connect(this.musicBus);
+    if(this.reverb){const rg=c.createGain();rg.gain.value=0.28;g.connect(rg);rg.connect(this.reverb);}
+    if(this.delay){const dg=c.createGain();dg.gain.value=send===undefined?0.45:send;g.connect(dg);dg.connect(this.delay);}
+    let k=0;
+    for(const det of [-6,6]){
+      const o=c.createOscillator();o.type=type||'sawtooth';o.frequency.value=f;o.detune.value=det;
+      if(c.createStereoPanner){ const pn=c.createStereoPanner(); pn.pan.value=(k++?0.24:-0.24); o.connect(pn); pn.connect(l); } else o.connect(l);
+      o.start(t);o.stop(t+d+0.06);
+    }
+  },
+  // 滤波噪声扫频(riser/气流): 用于段落过渡, 不是高频节拍声
+  sweep(when,dur,f0,f1,vol,q){
+    if(!this.ok)return;const c=this.ctx,t=c.currentTime+Math.max(0,when),d=Math.max(0.2,dur||1.6);
+    const s=c.createBufferSource();s.buffer=this.noise;s.loop=true;
+    const f=c.createBiquadFilter();f.type='bandpass';f.Q.value=q||1.3;f.frequency.setValueAtTime(Math.max(30,f0),t);f.frequency.exponentialRampToValueAtTime(Math.max(40,f1),t+d);
+    const g=c.createGain();g.gain.setValueAtTime(0.0001,t);g.gain.exponentialRampToValueAtTime(vol,t+d*0.8);g.gain.exponentialRampToValueAtTime(0.0001,t+d);
+    s.connect(f);f.connect(g);g.connect(this.musicBus);
+    if(this.reverb){const rg=c.createGain();rg.gain.value=0.55;g.connect(rg);rg.connect(this.reverb);}
+    if(this.delay){const dg=c.createGain();dg.gain.value=0.3;g.connect(dg);dg.connect(this.delay);}
+    s.start(t,Math.random()*1.2);s.stop(t+d+0.05);
+  },
+  // 科幻信号音/声呐滴答 (低音量, 主要走延迟)
+  blip(when,f0,f1,dur,vol){
+    if(!this.ok)return;const c=this.ctx,t=c.currentTime+Math.max(0,when),d=Math.max(0.03,dur||0.08);
+    const o=c.createOscillator(),g=c.createGain();o.type='sine';
+    o.frequency.setValueAtTime(Math.max(30,f0),t);o.frequency.exponentialRampToValueAtTime(Math.max(30,f1),t+d);
+    g.gain.setValueAtTime(0.0001,t);g.gain.linearRampToValueAtTime(vol,t+0.007);g.gain.exponentialRampToValueAtTime(0.0001,t+d);
+    o.connect(g);g.connect(this.musicBus);
+    if(this.delay){const dg=c.createGain();dg.gain.value=0.5;g.connect(dg);dg.connect(this.delay);}
+    o.start(t);o.stop(t+d+0.04);
+  },
+  // 低沉金属敲击(非高频“哒哒”声): 非谐泛音 + 慢衰减
+  // 注意: 不能叫 clang —— 27_break.js 里有同名音效 AU.clang(pos)(可破坏物金属撞击声)会把它覆盖掉
+  anvil(when,vol,base){
+    if(!this.ok)return;const c=this.ctx,t=c.currentTime+Math.max(0,when),b=base||196;
+    const parts=[[1,1,0.5],[2.76,0.5,0.3],[5.4,0.25,0.18]];
+    for(const [m,a,d] of parts){
+      const o=c.createOscillator(),g=c.createGain();o.type=m>1?'triangle':'sine';o.frequency.value=b*m;
+      g.gain.setValueAtTime(0.0001,t);g.gain.linearRampToValueAtTime(vol*a,t+0.005);g.gain.exponentialRampToValueAtTime(0.0001,t+d);
+      o.connect(g);g.connect(this.musicBus);
+      if(this.reverb){const rg=c.createGain();rg.gain.value=0.4;g.connect(rg);rg.connect(this.reverb);}
+      if(this.delay){const dg=c.createGain();dg.gain.value=0.22;g.connect(dg);dg.connect(this.delay);}
+      o.start(t);o.stop(t+d+0.05);
+    }
   },
   // ---------- 光剑音效 ----------
   saberOn(){ if(!this.ok)return; this.tone('sawtooth',70,190,0.34,0.16); this.tone('triangle',150,330,0.30,0.10); this.nburst(0.26,0.14,'bandpass',850,1.4,0,this.master,2600); },
@@ -1969,64 +2099,153 @@ const AU={ctx:null,ok:false,intensity:0.2,nextBeat:0,beat:0,track:0,_spb:0.288,m
 
 // ---------- 6 首背景音乐(全部 WebAudio 实时合成;管理员/设置可切换) ----------
 const TRACKS=[
-  {id:0,name:'经典 · 霓虹脉冲',short:'经典',bpm:104,steps:8},
+  {id:0,name:'科幻 · 深空脉冲',short:'科幻',bpm:96,steps:16,fn:trkDeepSpace},
   {id:1,name:'未来 · 赛博合成波',short:'未来',bpm:112,steps:16,fn:trkFuture},
-  {id:2,name:'朋克 · 街头暴走',short:'朋克',bpm:172,steps:8,fn:trkPunk},
+  {id:2,name:'朋克 · 街头暴走',short:'朋克',bpm:168,steps:8,fn:trkPunk},
   {id:3,name:'沙土末日 · 荒原回响',short:'沙土末日',bpm:84,steps:16,fn:trkDesert},
-  {id:4,name:'激昂 · 破阵燃战',short:'激昂',bpm:140,steps:16,fn:trkHeroic},
-  {id:5,name:'暗潮工业 · 钢铁深渊',short:'暗潮工业',bpm:124,steps:16,fn:trkIndustrial}
+  {id:4,name:'激昂 · 破阵燃战',short:'激昂',bpm:142,steps:16,fn:trkHeroic},
+  {id:5,name:'暗潮工业 · 钢铁深渊',short:'暗潮工业',bpm:122,steps:16,fn:trkIndustrial}
 ];
+// MIDI 音高 → 频率;各曲预计算表(和弦/根音/琶音/主旋律),避免每个 16 分音符重建数组
+const AU_MF=n=>440*Math.pow(2,(n-69)/12);
+// 软削波曲线缓存: tanh(k·x)/tanh(k), k 越大失真越重; 供音乐总线与 bass/lead/朋克和弦共用
+const AU_DRV={}, AU_IR={};
+function auDrive(k){ if(AU_DRV[k])return AU_DRV[k]; const n=2048,cv=new Float32Array(n),norm=Math.tanh(k); for(let i=0;i<n;i++){ const x=i/(n-1)*2-1; cv[i]=Math.tanh(x*k)/norm; } return AU_DRV[k]=cv; }
+function auShaper(ctx,k,os){ const s=ctx.createWaveShaper(); s.curve=auDrive(k); s.oversample=os||'2x'; return s; }
+const AUK={
+  // 0 科幻 · 深空脉冲: Dm(add9) – Bbmaj7 – Fmaj9 – Cadd9
+  deep:{ch:[[50,57,65,76],[46,53,62,69],[53,60,67,72],[48,55,62,64]],root:[38,34,41,36],
+    arp:[[74,81,77,86,81,88,86,81],[74,81,82,86,81,84,82,77],[72,79,84,88,84,91,88,84],[74,79,84,86,84,79,76,74]],
+    lead:[[],[[0,77,3],[6,74,2],[10,77,2],[13,81,2]],[[0,79,2],[3,76,2],[6,72,3],[11,74,2]],[[0,76,3],[4,74,2],[7,76,1],[8,79,4],[13,76,2]]]},
+  // 1 未来 · 赛博合成波: Am – F – C – G
+  fut:{ch:[[45,52,57,60,64],[41,48,53,57,60],[48,52,55,60,64],[43,50,55,59,62]],root:[45,41,48,43],
+    arp:[[69,76,81,84,81,76,72,76,81,88,84,81,76,72,76,81],[65,72,77,81,77,72,69,72,77,84,81,77,72,69,72,77],[72,79,84,88,84,79,76,79,84,91,88,84,79,76,79,84],[67,74,79,83,79,74,71,74,79,86,83,79,74,71,74,79]],
+    lead:[[[0,76,2],[4,79,2],[6,81,2],[10,79,2],[12,76,4]],[[0,72,2],[4,77,2],[6,81,2],[10,79,2],[12,77,4]],[[0,76,2],[4,79,2],[6,84,2],[10,83,2],[12,79,4]],[[0,79,2],[3,81,2],[6,83,2],[10,83,2],[12,86,2],[14,83,2],[15,79,1]]]},
+  // 2 朋克 · 街头暴走: E – A – D – G 强力和弦, 8 步/小节
+  punk:{root:[40,45,38,43],riff:[[76,79,81,79,76,74,76,81],[81,84,83,81,79,76,79,84],[74,78,81,78,74,78,81,86],[71,74,79,74,71,74,79,83]]},
+  // 3 沙土末日 · 荒原回响: Dm – Dm(add9) – C – F
+  desert:{root:[38,38,36,41],ch:[[50,57,62,65],[50,53,57,64],[48,55,60,64],[41,57,60,65]],
+    lead:[[[0,74,6],[8,72,4],[12,69,4]],[[0,69,4],[4,72,4],[8,74,6],[14,76,2]],[[0,72,6],[8,67,4],[12,67,4]],[[0,65,4],[4,69,4],[8,72,4],[12,74,4]]]},
+  // 4 激昂 · 破阵燃战: Em – C – G – D
+  heroic:{root:[40,36,43,38],ch:[[52,59,64,67],[48,55,60,64],[43,50,55,59],[50,57,62,66]],
+    mel:[[[0,76,2],[2,79,2],[4,83,2],[6,81,2],[8,79,2],[10,76,2],[12,74,2],[14,76,2]],
+         [[0,79,2],[2,76,2],[4,72,2],[6,76,2],[8,79,3],[12,81,2],[14,79,2]],
+         [[0,74,2],[2,79,2],[4,83,2],[6,86,2],[8,83,2],[10,81,2],[12,79,3],[15,81,1]],
+         [[0,81,2],[2,78,2],[4,74,2],[6,78,2],[8,81,2],[10,83,2],[12,86,3],[15,83,1]]]},
+  // 5 暗潮工业 · 钢铁深渊: Dm – Eb – Dm – Cm
+  ind:{root:[38,39,38,36],ch:[[50,57,62,65],[51,58,63,67],[50,57,62,65],[48,55,60,63]],clang:[147,196,131,175]}
+};
+function auTable(list,st){ for(let k=0;k<list.length;k++) if(list[k][0]===st) return list[k]; return null; }
+// 0 科幻 · 深空脉冲(默认): 氛围和弦铺底 + 阶梯低音 + 玻璃质感琶音 + 延迟主旋律 + 稀疏脉冲鼓 + 信号音/扫频
+function trkDeepSpace(i,t,I){
+  const w=t-this.ctx.currentTime,K=AUK.deep,bar=(i>>4)&3,st=i&15,spb=this._spb;
+  if(st===0){
+    this.pad(K.ch[bar].map(AU_MF),0.066+I*0.022,w,spb*16*1.02,'sawtooth',680+I*600,0.42);
+    if(I>0.62)this.pad(K.ch[bar].slice(1,4).map(n=>AU_MF(n+12)),0.032+I*0.016,w,spb*16*0.98,'triangle',1500+I*900,0.3);
+    this.sweep(w,spb*16,240,1100+I*700,0.030+I*0.022,1.5);
+  }
+  if(st%2===0){
+    const f=AU_MF(K.root[bar]);
+    if(st%4===0)this.bass(f,0.26*(0.55+I*0.35),w,spb*3.1,300+I*260,3.0);
+    else this.bass(f*(st===6||st===14?2:1),0.20*(0.55+I*0.4),w,spb*1.55,380+I*280,3.4);
+  }
+  if(st%2===0){
+    const n=K.arp[bar][st>>1];
+    this.bell(AU_MF(n),0.058+I*0.034,w,0.52,0.62);
+    if(I>0.66&&st%4===2)this.bell(AU_MF(n+12),0.026+I*0.018,w,0.34,0.8);
+  }
+  // 中频过载脉冲层: 让默认曲在战斗中更有推进力/赛博粗粝感(只在第 4/12 个 16 分音符, 不抢琶音)
+  if(I>0.44&&(st===4||st===12))this.pluck(AU_MF(K.root[bar]+24),0.042+I*0.026,w,spb*2.4,'sawtooth',760+I*480,this.delay,1.9,0);
+  if(I>0.42){const L=auTable(K.lead[bar],st);if(L)this.lead(AU_MF(L[1]),0.088+I*0.044,w,L[2]*spb*0.94,2300+I*700,'triangle',0.58);}
+  if(st===0)this.blip(w,1500+I*300,2300,0.10,0.045+I*0.02);
+  if(st===8&&(bar&1)===1&&I>0.5)this.blip(w,900,1700,0.14,0.035+I*0.02);
+  if(I>0.30&&(st===0||st===8))this.dKick(w,0.38*I,108,40,0.28);
+  if(I>0.46&&st===10)this.dKick(w,0.20*I,100,42,0.2);
+  if(I>0.55&&st===12)this.dSnare(w,0.10*I);
+  if(I>0.72&&st===14)this.dKick(w,0.23*I,96,42,0.2);
+}
+// 1 未来 · 赛博合成波: 16 分琶音 + 八度跳进低音 + 四拍底鼓 + 延迟锯齿主旋律
 function trkFuture(i,t,I){
-  const w=t-this.ctx.currentTime,bar=(i>>4)%4,st=i&15,root=[45,41,48,43][bar],bf=440*Math.pow(2,(root-69)/12),sc=[0,3,7,10,12,15,19];
-  if(st%2===0||I>0.5){const oct=st%4===2?12:0;this.pluck(bf*Math.pow(2,oct/12),0.22*(0.5+I*0.55),w,st%4===0?0.42:0.2,'sawtooth',380+I*760);}
-  if(st===0)this.pad([0,3,7,10].map(k=>bf*2*Math.pow(2,k/12)),0.045+I*0.028,w,this._spb*16*0.98,'sawtooth',760+I*760);
-  if(I>0.25&&(st===1||st===3||st===6||st===9||st===12||st===14)){const n=sc[(i*3+bar*2)%sc.length];this.pluck(bf*4*Math.pow(2,n/12),0.07+I*0.055,w,0.24,'triangle',2400+I*2200,this.delay);}
-  if(I>0.35&&(st===0||st===4||st===8||st===12))this.dKick(w,0.42*I,140,40,0.2);
-  if(I>0.5&&(st===4||st===12))this.dSnare(w,0.15*I);
+  const w=t-this.ctx.currentTime,K=AUK.fut,bar=(i>>4)&3,st=i&15,spb=this._spb;
+  if(st===0){
+    this.pad(K.ch[bar].map(AU_MF),0.058+I*0.024,w,spb*16*1.01,'sawtooth',980+I*820,0.4);
+    this.sweep(w,spb*12,420,2200+I*900,0.035+I*0.028,1.3);
+  }
+  if(st%2===0)this.bass(AU_MF(K.root[bar]+(st%4===2?12:0)),0.24*(0.55+I*0.45),w,spb*1.7,470+I*560,5.0);
+  const n=K.arp[bar][st];
+  if(st%2===0)this.bell(AU_MF(n),0.050+I*0.03,w,0.26,0.55);
+  else this.pluck(AU_MF(n),0.036+I*0.024,w,0.15,'sawtooth',1500+I*1000,this.delay,1.7,(st%4===1?-0.32:0.32));
+  if(I>0.40){const L=auTable(K.lead[bar],st);if(L)this.lead(AU_MF(L[1]),0.080+I*0.042,w,L[2]*spb*0.9,2500+I*800,'sawtooth',0.48);}
+  if(I>0.28&&st%4===0)this.dKick(w,0.42*I,136,42,0.2);
+  if(I>0.46&&(st===4||st===12))this.dSnare(w,0.17*I);
+  if(I>0.70&&st===14)this.dSnare(w,0.08*I);
 }
+// 2 朋克 · 街头暴走: 失真强力和弦扫弦 + 奔跑低音 + 方波主音 + 双踩底鼓
 function trkPunk(i,t,I){
-  const w=t-this.ctx.currentTime,bar=(i>>3)%4,st=i&7,root=[40,45,38,43][bar],bf=440*Math.pow(2,(root-69)/12);
-  // 失真感强力和弦:根音 + 五度 + 八度,快速扫弦
-  if(st!==3||I>0.45){
-    const acc=(st===0||st===4)?1:0.7,v=0.082*acc*(0.55+I*0.55);
-    for(const k of [0,7,12])this.pluck(bf*Math.pow(2,k/12),v,w,st%2===0?0.2:0.1,'sawtooth',1500+I*1200);
+  const w=t-this.ctx.currentTime,K=AUK.punk,bar=(i>>3)&3,st=i&7,spb=this._spb,rf=K.root[bar];
+  if(st!==3||I>0.5){
+    // 失真强力和弦墙: 根音/五度/八度三把锯齿波各挂 4.4 倍软削波, 左右展开
+    const acc=(st===0||st===4)?1:0.76,v=0.086*acc*(0.55+I*0.55),pns=[-0.25,0.25,0];let ki=0;
+    for(const k of [0,7,12])this.pluck(AU_MF(rf+12+k),v,w,st%2===0?0.2:0.11,'sawtooth',1500+I*1100,undefined,4.4,pns[ki++]);
   }
-  if(I>0.3&&st%2===0)this.pluck(bf*0.5,0.2*(0.5+I*0.5),w,0.16,'square',260+I*360);
-  if(I>0.5&&(st===1||st===3||st===5||st===7)){const n=[12,15,17,19,22,24][(i*3+bar)%6];this.pluck(bf*4*Math.pow(2,n/12),0.06*I,w,0.12,'square',3000,this.delay);}
-  if(I>0.3&&st%2===0)this.dKick(w,0.4*I,150,48,0.14);
-  if(I>0.45&&(st===2||st===6))this.dSnare(w,0.19*I);
+  this.bass(AU_MF(rf+(st===7?7:0)),0.23*(0.55+I*0.45),w,spb*0.92,420+I*320,2.4);
+  if(I>0.38)this.lead(AU_MF(K.riff[bar][st]),0.074+I*0.04,w,spb*0.8,2600+I*900,'sawtooth',0.3);
+  // 双踩: 16 分音符底鼓(强拍重/弱拍轻)
+  if(I>0.20)this.dKick(w,(st%2===0?0.42:0.27)*I,150,48,st%2===0?0.14:0.09);
+  if(I>0.42&&(st===2||st===6))this.dSnare(w,0.20*I);
+  if(st===0&&bar===3)this.sweep(w,spb*8,500,2600,0.04+I*0.03,1.2);
 }
+// 3 沙土末日 · 荒原回响: 低沉长铺底 + 稀疏低音 + 三角波长音主旋律(延迟) + 闷鼓 + 风声扫频
 function trkDesert(i,t,I){
-  const w=t-this.ctx.currentTime,bar=(i>>4)%4,st=i&15,root=[38,38,36,41][bar],bf=440*Math.pow(2,(root-69)/12),sc=[0,3,5,7,10,12,15,17];
+  const w=t-this.ctx.currentTime,K=AUK.desert,bar=(i>>4)&3,st=i&15,spb=this._spb;
   if(st===0){
-    this.pad([bf*2,bf*3],0.05+I*0.03,w,this._spb*16*0.98,'sawtooth',360+I*260);
-    this.nburst(0.75,0.035+I*0.028,'bandpass',680,1.6,w,this.musicBus,210);
+    this.pad(K.ch[bar].map(AU_MF),0.066+I*0.022,w,spb*16*1.03,'sawtooth',360+I*260,0.3);
+    this.bass(AU_MF(K.root[bar]),0.22*(0.5+I*0.32),w,spb*15.2,190,1.4);
+    this.sweep(w,spb*16,150,560+I*340,0.048+I*0.030,1.2);
   }
-  if(st%2===0||I>0.62){const pat=[0,1,2,1,0,2,3,1],n=sc[pat[(st>>1)%8]+(bar===3?1:0)];if(st!==4||I>0.35)this.pluck(bf*4*Math.pow(2,n/12),0.085+I*0.05,w,0.42,'triangle',1500+I*1500,st%4===0?this.delay:this.musicBus);}
-  if(st===0||st===8||(I>0.55&&st===11))this.dKick(w,0.48*I,92,36,0.3);
-  if(st===3||st===6||st===10||st===13)this.tone('sine',150,82,0.15,0.2*I,w,this.musicBus);
-  if(I>0.6&&(st===4||st===12))this.pluck(bf*8*Math.pow(2,sc[(bar*2+st)%sc.length]/12),0.04*I,w,0.6,'sine',3200,this.delay);
+  if(st===8)this.bass(AU_MF(K.root[bar]+7),0.15*(0.5+I*0.35),w,spb*3.4,190,1.6);
+  // 中段再来一层低风沙扫频, 填补中景(不是高频节拍声)
+  if(st===8&&I>0.2)this.sweep(w,spb*7,220,520+I*240,0.050+I*0.028,0.95);
+  const L=auTable(K.lead[bar],st);
+  if(L&&I>0.20)this.lead(AU_MF(L[1]),0.078+I*0.040,w,L[2]*spb*0.95,1400+I*700,'triangle',0.62);
+  if(I>0.56&&(st===4||st===12))this.bell(AU_MF([81,84,86,88][(bar+(st>>2))&3]),0.034+I*0.022,w,0.75,0.7);
+  if(I>0.24&&(st===0||st===8||(I>0.6&&st===11)))this.dKick(w,0.44*I,92,36,0.32);
+  if(I>0.36&&(st===3||st===6||st===10||st===13))this.tone('sine',150,82,0.16,0.17*I,w,this.musicBus);
+  if(I>0.45&&st%2===1)this.nburst(0.045,0.020+I*0.016,'bandpass',860,1.3,w,this.musicBus);
 }
+// 4 激昂 · 破阵燃战: 明亮和弦铺底 + 八分固定音型低音 + 高亢主旋律 + 四拍底鼓/军鼓
 function trkHeroic(i,t,I){
-  const w=t-this.ctx.currentTime,bar=(i>>4)%4,st=i&15,root=[45,50,48,43][bar],bf=440*Math.pow(2,(root-69)/12);
-  if(st===0){const ch=bar%2?[0,4,7,12]:[0,3,7,12];this.pad(ch.map(k=>bf*2*Math.pow(2,k/12)),0.048+I*0.034,w,this._spb*16*0.98,'sawtooth',1050+I*900);}
-  if(st%2===0)this.pluck(bf*(st%8===4?1.5:1),0.21*(0.5+I*0.55),w,st%4===0?0.34:0.18,'sawtooth',340+I*560);
-  if(I>0.4&&st%2===0){const mel=[12,15,19,17,15,19,22,19][(st>>1)+bar*2&7];this.pluck(bf*4*Math.pow(2,mel/12),0.06+I*0.05,w,0.3,'sawtooth',2500+I*1600,this.delay);this.pluck(bf*2*Math.pow(2,mel/12),0.04+I*0.03,w,0.26,'square',1800,this.musicBus);}
-  if(I>0.32&&(st===0||st===3||st===6||st===8||st===11||st===14))this.dKick(w,0.42*I,115,42,0.2);
-  if(I>0.48&&(st===4||st===12))this.dSnare(w,0.17*I);
-  if(I>0.72&&st===0)this.tone('sine',880,880,0.7,0.045*I,w,this.musicBus);
-}
-function trkIndustrial(i,t,I){
-  const w=t-this.ctx.currentTime,bar=(i>>4)%4,st=i&15,root=[36,36,34,37][bar],bf=440*Math.pow(2,(root-69)/12);
-  if(st%2===0)this.pluck(bf,0.22*(0.5+I*0.5),w,0.22,'sawtooth',200+I*420);
-  if(st%4===0)this.pluck(bf*0.5,0.17*(0.5+I*0.4),w,0.3,'square',150+I*200);
-  if(st===2||st===5||st===9||st===13){const fq=2300+((i*7)%5)*480;this.nburst(0.09,0.05+I*0.06,'bandpass',fq,7,w,this.musicBus,1100);this.tone('square',170,88,0.05,0.03+I*0.02,w,this.musicBus);}
-  if(I>0.38&&(st===0||st===6||st===8||st===11))this.dKick(w,0.42*I,125,38,0.22);
-  if(I>0.52&&(st===4||st===12))this.nburst(0.15,0.16*I,'bandpass',1100,2.2,w,this.musicBus,600);
-  if(st===0){
-    if(I>0.5){this.tone('sawtooth',466,466,0.9,0.035*I,w,this.musicBus);this.tone('sawtooth',493,493,0.9,0.032*I,w,this.musicBus);}
-    if((bar&1)===0)this.nburst(0.85,0.04+I*0.04,'bandpass',300,0.8,w,this.musicBus,2300);
+  const w=t-this.ctx.currentTime,K=AUK.heroic,bar=(i>>4)&3,st=i&15,spb=this._spb;
+  if(st===0)this.pad(K.ch[bar].map(AU_MF),0.054+I*0.028,w,spb*16*1.01,'sawtooth',1050+I*860,0.36);
+  if(st%2===0)this.bass(AU_MF(K.root[bar]+(st===4||st===12?12:(st===14?7:0))),0.23*(0.55+I*0.45),w,spb*1.72,430+I*500,4.2);
+  if(I>0.34){
+    const L=auTable(K.mel[bar],st);
+    if(L){
+      this.lead(AU_MF(L[1]),0.090+I*0.046,w,L[2]*spb*0.92,2400+I*900,'sawtooth',0.46);
+      this.pluck(AU_MF(L[1]-12),0.044+I*0.026,w,L[2]*spb*0.8,'square',1500+I*600,undefined,1.6,-0.2);
+    }
   }
+  if(I>0.28&&st%4===0)this.dKick(w,0.44*I,120,42,0.2);
+  if(I>0.48&&st===10)this.dKick(w,0.22*I,110,44,0.18);
+  if(I>0.44&&(st===4||st===12))this.dSnare(w,0.20*I);
+  if(I>0.62&&bar===3&&(st===13||st===14))this.tone('sine',st===13?150:128,84,0.14,0.22*I,w,this.musicBus);
+  if(st===8&&I>0.5)this.sweep(w,spb*8,600,2800,0.036+I*0.028,1.2);
+}
+// 5 暗潮工业 · 钢铁深渊: 锯齿成长低音 + 切分底鼓 + 低沉金属敲击(非高频) + 不协和长音
+function trkIndustrial(i,t,I){
+  const w=t-this.ctx.currentTime,K=AUK.ind,bar=(i>>4)&3,st=i&15,spb=this._spb,rf=K.root[bar];
+  if(st===0)this.pad(K.ch[bar].map(AU_MF),0.052+I*0.024,w,spb*16*1.0,'sawtooth',420+I*320,0.3);
+  if(st===0||st===4||st===8||st===12||((st===2||st===10)&&I>0.4))this.bass(AU_MF(rf),0.22*(0.5+I*0.32),w,spb*3.2,180+I*110,1.3);
+  if(st===2||st===3||st===5||st===10||st===11||st===13||st===14){
+    this.bass(AU_MF(rf+(st===5||st===13?1:12)),0.135*(0.55+I*0.42),w,spb*1.25,300+I*320+(i%3)*50,7.2);
+  }
+  if(st===6||st===14)this.anvil(w,0.108+I*0.055,K.clang[bar]);
+  if(st===3||st===11)this.nburst(0.11,0.060+I*0.045,'bandpass',300,1.8,w,this.musicBus,110);
+  if(I>0.46&&st===0){this.lead(AU_MF(rf+36),0.052+I*0.03,w,spb*6.5,1500+I*700,'sawtooth',0.5);this.lead(AU_MF(rf+37),0.040+I*0.024,w,spb*6.5,1500+I*700,'sawtooth',0.5);}
+  if(I>0.5&&st===12&&(bar&1)===1)this.blip(w,1300,620,0.18,0.038+I*0.02);
+  if(I>0.26&&(st===0||st===3||st===8||st===11))this.dKick(w,0.46*I,116,36,0.25);
+  if(I>0.44&&(st===4||st===12)){this.nburst(0.15,0.12*I,'bandpass',480,1.5,w,this.musicBus,180);this.dSnare(w,0.075*I);}
+  if(st===0&&bar===3)this.sweep(w,spb*16,200,1600+I*600,0.036+I*0.026,1.5);
 }
 // ---------- 程序化贴图 ----------
 const TEX={};
@@ -3281,11 +3500,12 @@ function initMaterials(){
 // ---------- 关卡数据 ----------
 // [x0,x1,z0,z1,h,立面样式,是否外环]
 // 内圈刻意压成中高层(14~30m):街道才晒得到太阳、抬头看得见蓝天;天际线交给外环巨塔与远景
+// 其中 4 栋非可进入/非屋顶通道的楼刻意做成 2 层矮楼(7.0~7.6m): Boss 可翻越的低矮障碍物, 街道视野也更通透
 const BLD=[
- [20,36,-36,-20,15,0],[46,62,-36,-20,22,1],[10,34,-60,-46,14,2],[46,62,-60,-46,26,0],[10,20,-66,-60,19,3],[34,46,-66,-60,17,1],
+ [20,36,-36,-20,7.4,0],[46,62,-36,-20,22,1],[10,34,-60,-46,14,2],[46,62,-60,-46,7.6,0],[10,20,-66,-60,7.0,3],[34,46,-66,-60,17,1],
  [-66,-56,-66,-22,30,0],[-56,-22,-66,-56,24,3],
  [-66,-56,22,66,24,2],[-20,-10,20,36,15,1],[-20,-10,36,66,19,0],
- [20,30,20,30,18,0],[48,62,20,30,21,3],[20,30,50,62,16,2],[50,62,50,62,23,1],
+ [20,30,20,30,18,0],[48,62,20,30,7.2,3],[20,30,50,62,16,2],[50,62,50,62,23,1],
  // 四条大道尽头留低矮的"门楼",让视线穿出去看到远景天际线与天空
  [-66,-40,-78,-66,32,0,1],[-40,-14,-78,-66,48,3,1],[-14,12,-78,-66,16,1,1],[12,38,-78,-66,52,0,1],[38,66,-78,-66,30,2,1],
  [-66,-42,66,78,44,3,1],[-42,-16,66,78,28,0,1],[-16,10,66,78,18,1,1],[10,36,66,78,34,2,1],[36,66,66,78,46,0,1],
@@ -3324,8 +3544,11 @@ function faceOpen(x,z){
   for(const c of colliders){if(c.y1>1&&c.y0<1.5&&x>c.x0-0.5&&x<c.x1+0.5&&z>c.z0-0.5&&z<c.z1+0.5)return false;}
   return true;
 }
-// 玩家可活动的范围:中心区 + 四条大道 + 外围新街区(29_districts.js 追加)。位置落在所有矩形之外时夹回最近的矩形
-let PLAY_RECTS=[[-65.4,-65.4,65.4,65.4]];
+// 玩家可活动的范围: 整个建成区是一个 ±132 的方形(内城 + 四条大道 + 外环街区 + 外圈封口楼)。
+// 以前按"内城 ±65.4 / 大道 ±10 / 街区 v≤120"分块裁剪, 结果楼与楼接缝处的柱廊、外环楼内侧柱廊
+// 明明看着是空的, 却被 clampPlay 挡在活动矩形外(不可见的空气墙)。现在统一为整张地图外框,
+// 楼体/立柱/核心筒全部由碰撞盒精确判定: 人(半径 0.36)能从柱间与楼间缝隙穿过, 体型更大的 Boss 过不去。
+let PLAY_RECTS=[[-131.6,-131.6,131.6,131.6]];
 function clampPlay(p){
   for(let i=0;i<PLAY_RECTS.length;i++){const r=PLAY_RECTS[i];if(p.x>=r[0]&&p.x<=r[2]&&p.z>=r[1]&&p.z<=r[3])return;}
   let best=1e18,bx=p.x,bz=p.z;
@@ -4048,6 +4271,21 @@ function fxFacadeFace(b,f,st,y0,y1,ground,fi){
   // ---------- 幕墙区 ----------
   const colY=ground?FXBASE:y0;
   let y=colY,row=0;
+  if(ground&&top<10.8){
+    // ---- 2 层矮楼(顶 ≤ 10.8m): 6.0 以上只做一排二层窗(腰线 + 玻璃 + 中梃 + 窗台), 不再按 3.3m 层高循环 ----
+    fxFaceBox(sp,f,0,L,colY,Math.min(colY+FXSPAN,top),-dt,-0.05,{sides:false});
+    const gy0=colY+FXSPAN+0.06,gy1=top-0.66;
+    if(gy1-gy0>=0.55){
+      for(let i=0;i<nb;i++){
+        const s0=i*bw+pw/2,s1=(i+1)*bw-pw/2;
+        fxGlassQuad(f,s0,s1,gy0,gy1,-dt+0.03,1+i);
+        const ms=(s0+s1)/2;
+        fxFaceBox(fr,f,ms-0.05,ms+0.05,gy0,gy1,-dt+0.03,-dt+0.15,{top:false});
+        fxFaceBox(sp,f,s0+0.02,s1-0.02,gy0-0.09,gy0,-dt+0.02,-dt+0.10,{sides:false});
+      }
+    }
+    y=top;
+  }
   while(y<top-1.0){
     const gy0=y+FXSPAN,gy1=Math.min(y+FXFLOOR-0.14,top-0.18);
     if(gy1-gy0<0.7)break;
@@ -4219,8 +4457,8 @@ function decorate(b){
     addBox(M.roof,x0+uw-0.25,h+uh,z0+ud-0.25,x1-uw+0.25,h+uh+0.5,z1-ud+0.25,{collide:false});
     fxServiceBlock(x0+uw,x1-uw,z0+ud,z1-ud,h,h+uh,b);
     b.top=h+uh;
-  }else if(!b.ring&&!b.roof){
-    // 没有上层体块时,主屋面上加机房 / 楼梯间
+  }else if(!b.ring&&!b.roof&&h>=11){
+    // 没有上层体块时,主屋面上加机房 / 楼梯间(2 层矮楼保持平屋顶: Boss 翻越时不会撞到屋顶机房)
     const pw=Math.min(4.0,w*0.38),pd=Math.min(3.6,d*0.38);
     if(pw>1.6&&pd>1.6){
       const mx=cx+w*0.16,mz=cz+d*0.1;
@@ -4254,7 +4492,7 @@ function decorate(b){
       for(let s=-L/2+2.4;s<=L/2-2.4;s+=rr(4.6,7)){
         const px=cx+f.nx*(w/2+0.10)+f.ax*s,pz=cz+f.nz*(d/2+0.10)+f.az*s,r=R();
         if(r<0.5)addSign(pick(SIGN_TXT),pick(SIGN_COL),false,px,rr(4.7,5.4),pz,th,rr(3,4.4),1.25,R()<0.1);
-        else if(r<0.8)addSign(pick(SIGN_V),pick(SIGN_COL),true,cx+f.nx*(w/2+0.45)+f.ax*s,rr(6,10),cz+f.nz*(d/2+0.45)+f.az*s,th+Math.PI/2,1.15,rr(3.2,4.6),R()<0.12);
+        else if(r<0.8){const sy=rr(6,10),sh=rr(3.2,4.6),sf=R()<0.12;if(h>11.5)addSign(pick(SIGN_V),pick(SIGN_COL),true,cx+f.nx*(w/2+0.45)+f.ax*s,sy,cz+f.nz*(d/2+0.45)+f.az*s,th+Math.PI/2,1.15,sh,sf);}
       }
       if(L>9&&h>14&&R()<0.65){const aw=Math.min(L-3,10);addAd(cx+f.nx*(w/2+0.40)+f.ax*rr(-L/4,L/4),Math.min(h-4,rr(9,15)),cz+f.nz*(d/2+0.40)+f.az*rr(-L/4,L/4),th,aw,aw*0.5);}
     }
@@ -5604,6 +5842,7 @@ function kitAABB(kb,px,py,pz,ry){
 function scatterRoofDetails(){
   for(const b of BLDS){
     if(b.ring||b.plain||b.dist)continue;           // b.dist:外圈街区的楼从地面看不到屋顶,不放屋面设备(省三角面)
+    if(b.h<10.5)continue;                          // 2 层矮楼: 平屋顶保持干净(Boss 翻越时不会撞到屋面设备)
     const x0=b.x0,x1=b.x1,z0=b.z0,z1=b.z1,h=b.h;
     // b.roof:屋顶是平的(没有上层体块),屋面设备要挡人,梯子顶留出落脚点
     const info=b.roof?{top:h+0.5,inner:null}:roofInfo(x0,z0,x1,z1,h);
@@ -8528,7 +8767,8 @@ function buildDistricts(){
         DIST.doors.push(...doorPts(b));                                    // 门口留空
       }else bld(dRect(d,uA[0],uA[1],80,93),17+((k*3+(sg>0?2:0))%4)*2,(k+(sg>0?1:0))%4,false,false);
       bld(dRect(d,uB[0],uB[1],80,93),27+((k*2+(sg>0?0:3))%5)*3,(k+2)%4,true,false);
-      bld(dRect(d,uA[0],uA[1],107,120),15+((k*5+(sg>0?2:0))%3)*2,(k+1)%4,false,true);
+      // 外排临街矮楼(2 层, 7.2~8.0m): Boss 可在街区里翻越, 也让外环路的街景更有层次
+      bld(dRect(d,uA[0],uA[1],107,120),7.2+((k*2+(sg>0?1:0))%3)*0.4,(k+1)%4,false,true);
       bld(dRect(d,uB[0],uB[1],107,120),30+((k*4+(sg>0?1:2))%5)*3,(k+3)%4,true,false);
     }
     // ---- 街区门架(横跨大道,挂街区名牌)。贴着内圈外墙面放,后面 2 m 的后巷留出 1.3 m 通道
@@ -13076,13 +13316,26 @@ function syncSettings(){
   for(const b of $('seg-music').children)b.classList.toggle('on',b.dataset.act==='music-'+(S.music?'on':'off'));
   const st=$('set-track');
   if(st){
-    const roomLock=!!(typeof ON!=='undefined'&&ON.active&&ON.roomTrack!==undefined&&ON.roomTrack!==null);
-    const cur=roomLock?ON.roomTrack:clamp(AU.track|0,0,5);
+    const inRoom=!!(typeof ON!=='undefined'&&ON.active&&ON.roomTrack!==undefined&&ON.roomTrack!==null);
+    const following=inRoom&&ON.followRoom!==false;
+    const cur=following?ON.roomTrack:clamp(AU.track|0,0,5);
     if(+st.value!==cur)st.value=String(cur);
-    st.disabled=roomLock;st.style.opacity=roomLock?'0.6':'1';
+    st.disabled=false;st.style.opacity='1';
     const nt=$('track-note');
-    if(nt)nt.textContent=roomLock?('联机战斗中：全房间统一播放管理员选择的「'+(TRACKS[cur]?TRACKS[cur].name:'')+'」'):'6 首实时合成曲目可在设置里自由切换；联机战斗时以管理员选定的房间曲目为准。';
+    if(nt){
+      if(!inRoom)nt.textContent='6 首实时合成曲目可自由切换；联机战斗中默认跟随房间曲目，也可在这里随时换成个人曲目（管理员再次切换时重新同步）。';
+      else if(following)nt.textContent='联机战斗中：正在跟随房间曲目「'+(TRACKS[ON.roomTrack]?TRACKS[ON.roomTrack].name:'')+'」；可在上方直接切换成个人曲目。';
+      else nt.textContent='联机战斗中：正在播放你的个人曲目「'+(TRACKS[cur]?TRACKS[cur].name:'')+'」；管理员再次切换房间曲目时会重新同步。';
+    }
   }
+}
+// 设置里选曲目(单机 / 联机通用): 联机战斗中会切到个人曲目, 不再被房间曲目覆盖, 直到管理员再次切换房间音乐
+function setUserTrack(i){
+  i=clamp(i|0,0,5);
+  S.track=i;saveS();
+  if(typeof ON!=='undefined'&&ON.active){ON.followRoom=false;}
+  if(typeof AU!=='undefined'&&AU.setTrack)AU.setTrack(i);
+  syncSettings();
 }
 function initMenus(){
   document.addEventListener('click',e=>{const b=e.target.closest('[data-act]');if(!b)return;AU.init();AU.ui();act(b.dataset.act);});
@@ -13092,10 +13345,7 @@ function initMenus(){
   fov.addEventListener('input',()=>{S.fov=+fov.value;saveS();syncSettings();});
   vol.addEventListener('input',()=>{S.vol=+vol.value;saveS();AU.setVol(S.vol);syncSettings();});
   const trk=$('set-track');
-  if(trk)trk.addEventListener('change',()=>{
-    if(typeof ON!=='undefined'&&ON.active&&ON.roomTrack!==undefined&&ON.roomTrack!==null){syncSettings();return;}
-    S.track=clamp(+trk.value|0,0,5);saveS();AU.setTrack(S.track);syncSettings();
-  });
+  if(trk)trk.addEventListener('change',()=>{setUserTrack(+trk.value|0);});
   addEventListener('keydown',e=>{
     if(e.code!=='Enter'||e.repeat)return;
     if(typeof onlineBlocksEnter==='function'&&onlineBlocksEnter())return;
@@ -13151,7 +13401,7 @@ const ON={
   lobbyOpen:false,robotOpen:false,adminMode:false,tabDown:false,sbT:0,
   authMode:'login',authPending:false,authReq:0,authSeq:0,restSec:30,
   roster:null,frameN:0,wave:1,phase:'waiting',phaseEnd:0,nextWaveAt:0,waveMs:180000,skew:0,maxH:20,online:0,bots:{d:0,u:0,t:0,ut:0},
-  roomTrack:null,hitBosses:new Map(),delayedFx:[],
+  roomTrack:null,followRoom:true,hitBosses:new Map(),delayedFx:[],
   humanNames:new Map(),robotNames:new Map(),hPos:new Map(),
   proxies:new Map(),avatars:new Map(),nameTex:new Map(),
   feed:[],feedT:0,feedDirty:false,
@@ -13170,12 +13420,20 @@ function olStoreGet(){try{const s=JSON.parse(localStorage.getItem('rd_online_v1'
 function olStoreSet(o){try{localStorage.setItem('rd_online_v1',JSON.stringify(o));}catch(e){}}
 function olStoreDel(){try{localStorage.removeItem('rd_online_v1');}catch(e){}}
 function olServerNow(){return Date.now()+(ON.skew||0);}
-// 房间背景音乐(全房间统一): 管理员在上帝视角切换 → 服务器广播 ev music + roster.cfg.musicTrack
-// 战斗中/观察中立即改播房间曲目; 大厅与单机不改玩家自己的设置; 离开联机后恢复本机 S.track
-function olApplyRoomTrack(tr){
+// 房间背景音乐: 管理员在上帝视角切换 → 服务器广播 ev music + roster.cfg.musicTrack
+// 默认跟随房间曲目(followRoom=true); 玩家在设置里自选曲目后 followRoom=false, 之后 roster 刷新不会把个人曲目顶回去;
+// force 或房间曲目真正变化时(管理员切换)重新同步全房间。大厅与单机不改玩家自己的设置; 离开联机后恢复本机 S.track。
+function olApplyRoomTrack(tr,force){
   if(tr===undefined||tr===null)return;
-  tr=clamp(tr|0,0,5);ON.roomTrack=tr;
-  if((ON.active||ON.adminMode)&&typeof AU.setTrack==='function')AU.setTrack(tr);
+  // 不在战场/上帝视角观察中(大厅/标题/刚退出): 忽略房间曲目 —— 退出后迟到的 roster / ev music 不能把 roomTrack 写回, 也不改玩家本机曲目; 进入战场/观察时由 olOnJoined / olStartAdmin 重新同步
+  if(!(ON.active||ON.adminMode))return;
+  tr=clamp(tr|0,0,5);
+  const changed=(ON.roomTrack!==tr);
+  ON.roomTrack=tr;
+  if(changed||force||ON.followRoom!==false){
+    ON.followRoom=true;
+    if(typeof AU.setTrack==='function')AU.setTrack(tr);
+  }
   if(typeof syncSettings==='function')syncSettings();
 }
 // 机器 kind 归一化: 服务器帧/事件里 kind 为 0 狗 / 1 无人机 / 2 特斯拉机器人 / 3 宇树机器人
@@ -13332,7 +13590,8 @@ function olOnJoined(m){
   if(you.team==='admin'){olStartAdmin();return;}
   ON.active=true;ON.paused=false;ON.adminMode=false;ON.supCool=0;
   ON.hitBosses.clear();ON.delayedFx.length=0;
-  if(ON.roster&&ON.roster.cfg&&ON.roster.cfg.musicTrack!==undefined)olApplyRoomTrack(ON.roster.cfg.musicTrack);
+  ON.followRoom=true;
+  if(ON.roster&&ON.roster.cfg&&ON.roster.cfg.musicTrack!==undefined)olApplyRoomTrack(ON.roster.cfg.musicTrack,true);
   if(ON.stationRoot)ON.stationRoot.visible=true;
   $('admin-panel').classList.add('hidden');
   $('online-pause').classList.add('hidden');
@@ -13397,14 +13656,17 @@ function olOnEv(m){
     if(ON.mode==='human')radio('指挥部',nm+' 进入战场！它的生命和攻击力是机械犬的十倍,别在开阔地硬拼,往楼里或高处撤。');
     return;
   }
-  if(e==='music'){olApplyRoomTrack(m.track);return;}
+  if(e==='music'){olApplyRoomTrack(m.track);if(ON.adminMode){const el=$('ap-music');if(el&&document.activeElement!==el&&el.dataset.dirty!=='1')el.value=String(clamp(ON.roomTrack|0,0,5));}return;}
   if(e==='admack'){
     if(m.cmd==='setmusic'&&m.ok){
       const el=$('ap-music');if(el)delete el.dataset.dirty;
       const tr=clamp(m.track|0,0,5);
-      ON.roomTrack=tr;
-      if(ON.adminMode)olAdminMsg('房间背景音乐已切换：'+((typeof TRACKS!=='undefined'&&TRACKS[tr])?TRACKS[tr].name:tr));
-      if(typeof syncSettings==='function')syncSettings();
+      olApplyRoomTrack(tr,true);
+      if(ON.adminMode){
+        olAdminMsg('房间背景音乐已切换：'+((typeof TRACKS!=='undefined'&&TRACKS[tr])?TRACKS[tr].name:tr));
+        if(el&&document.activeElement!==el)el.value=String(tr);
+        olUpdateAdminPanel(true);
+      }
     }
     return;
   }
@@ -13547,33 +13809,58 @@ function olOnFx(m){
     sparks(a.x,a.y,a.z,0,1,0,26,7,0xffb020);
     if((m.ctrl|0)===ON.pid)hint('信号已发出 · 周围的机器正在响应');
   }else if(m.f==='bossatk'){
-    // Boss 出手: 特斯拉=蓝白电弧(9.5m 远程) / 宇树=橙红重击冲击(近身)
+    // Boss 出手: 双模式 —— melee 近身殴打(重拳/臂击) / gun 远程武器(特斯拉电弧 9.5m / 宇树肩载能量炮 12.5m)
     const tesla=m.kind==='tesla',pe=ON.proxies.get(m.id|0);
-    if(pe&&pe.isBoss){pe.strikeT=0.34;if(pe.parts)pe.parts.coilFlash=1;}
-    if(tesla){
+    const mode=m.m||(tesla?'gun':'melee'),melee=mode==='melee';
+    if(pe&&pe.isBoss){pe.strikeT=melee?0.36:0.32;if(pe.parts)pe.parts.coilFlash=1;}
+    if(melee){
+      // 重拳/臂击: 粗白橙冲击束 + 命中点冲击尘/火花 + 闷响
+      olBeam(a,b,2.8,1.2,0.30,0.18);
+      olBeam(a,b,1.1,2.4,2.2,0.055);
+      sparks(b.x,b.y,b.z,0,0.5,0,m.hit?22:9,5.8,0xffc070);
+      for(let k=0;k<4;k++)try{emit(PS.smoke,b.x+(Math.random()-0.5)*0.7,b.y+(Math.random()-0.5)*0.5,b.z+(Math.random()-0.5)*0.7,(Math.random()-0.5)*2.2,0.5,(Math.random()-0.5)*2.2,0.45+Math.random()*0.4,0.46,0.46,0.44,0.44,0.6,-0.08,1.2,1.8);}catch(err){}
+      if(typeof AU.thud==='function'&&a.distanceTo(camera.position)<36)AU.thud(a,1.15);
+    }else if(tesla){
+      // 特斯拉电弧(远程)
       olBeam(a,b,0.42,0.95,2.8,0.10);
       olBeam(a,b,1.2,1.9,2.6,0.045);
       sparks(b.x,b.y,b.z,0,0.4,0,m.hit?18:7,5.2,0x9fe4ff);
       if(typeof AU.tele==='function'&&a.distanceTo(camera.position)<40)AU.tele(a,true);
       if(typeof AU.eshot==='function'&&a.distanceTo(camera.position)<36)AU.eshot(b,true);
     }else{
-      olBeam(a,b,2.6,1.15,0.32,0.16);
-      sparks(b.x,b.y,b.z,0,0.5,0,m.hit?20:8,5.4,0xffb060);
-      if(typeof AU.thud==='function'&&a.distanceTo(camera.position)<34)AU.thud(a,1.0);
+      // 宇树肩载能量炮(远程): 橙红双股射束 + 炮口闪光
+      olBeam(a,b,1.6,0.75,0.22,0.13);
+      olBeam(a,b,0.45,1.0,3.0,0.05);
+      sparks(a.x,a.y,a.z,0,0.3,0,8,4.2,0xffc27a);
+      sparks(b.x,b.y,b.z,0,0.4,0,m.hit?18:8,5.2,0xff9a4a);
+      if(typeof AU.eshot==='function'&&a.distanceTo(camera.position)<38)AU.eshot(b,true);
+      if(typeof AU.thud==='function'&&a.distanceTo(camera.position)<30)AU.thud(a,0.55);
     }
     if(m.hit&&(m.tp|0)===ON.pid&&ON.mode==='human'&&!player.dead){
-      player.shake=Math.max(player.shake,tesla?0.58:0.92);
+      player.shake=Math.max(player.shake,melee?0.92:(tesla?0.58:0.45));
       dmgFlash=Math.min(1,dmgFlash+0.42);
-      if(typeof AU.thud==='function')AU.thud(player.pos,1.25);
+      if(typeof AU.thud==='function')AU.thud(player.pos,melee?1.25:0.85);
       if(typeof AU.hurt==='function')AU.hurt();
-    }else if(m.hit&&ON.mode==='robot'&&ON.rb&&ON.rb.alive&&a.distanceTo(ON.rb.pos)<20){ON.rb.shake=Math.max(ON.rb.shake,0.4);}
+    }else if(m.hit&&ON.mode==='robot'&&ON.rb&&ON.rb.alive&&a.distanceTo(ON.rb.pos)<20){ON.rb.shake=Math.max(ON.rb.shake,melee?0.5:0.32);}
   }else if(m.f==='bossjump'){
-    // 破窗跳 2 楼: 起跳尘土 + 预约 0.38s 破窗火花 / 0.95s 落地冲击
-    sparks(a.x,a.y+0.15,a.z,0,1,0,16,4.8,0xffd0a0);
-    try{shock(a.x,a.y+0.06,a.z,4.5,0.4,0.7);}catch(err){}
-    const pe=ON.proxies.get(m.id|0);if(pe&&pe.isBoss)pe.jumpT=0.95;
-    if(m.wx!==undefined)ON.delayedFx.push({t:0.38,win:1,x:+m.wx,y:+m.wy,z:+m.wz});
-    ON.delayedFx.push({t:0.95,win:0,x:b.x,y:b.y,z:b.z});
+    const pe=ON.proxies.get(m.id|0);
+    if(m.low){
+      // 翻越 2 层矮楼: 起跳尘土/冲击波 + 预约落地冲击(飞行中不破窗)
+      const dur=clamp(+m.du||1.6,0.5,3.0),rh=+m.h||7.2;
+      sparks(a.x,a.y+0.15,a.z,0,1,0,24,6.2,0xffd0a0);
+      try{shock(a.x,a.y+0.06,a.z,6.0,0.5,0.85);}catch(err){}
+      for(let k=0;k<5;k++)try{emit(PS.smoke,a.x+(Math.random()-0.5)*1.3,a.y+0.3,a.z+(Math.random()-0.5)*1.3,(Math.random()-0.5)*3.2,0.8+Math.random()*0.8,(Math.random()-0.5)*3.2,0.6+Math.random()*0.5,0.5,0.5,0.47,0.44,0.6,-0.08,1.5,2.0);}catch(err){}
+      if(a.distanceTo(camera.position)<36&&typeof AU.thud==='function')AU.thud(a,0.9);
+      if(pe&&pe.isBoss){pe.jumpT=dur;}
+      ON.delayedFx.push({t:dur,win:0,low:1,h:rh,x:b.x,y:b.y,z:b.z});
+    }else{
+      // 破窗跳 2 楼: 起跳尘土 + 预约 0.38s 破窗火花 / 0.95s 落地冲击
+      sparks(a.x,a.y+0.15,a.z,0,1,0,16,4.8,0xffd0a0);
+      try{shock(a.x,a.y+0.06,a.z,4.5,0.4,0.7);}catch(err){}
+      if(pe&&pe.isBoss)pe.jumpT=0.95;
+      if(m.wx!==undefined)ON.delayedFx.push({t:0.38,win:1,x:+m.wx,y:+m.wy,z:+m.wz});
+      ON.delayedFx.push({t:0.95,win:0,x:b.x,y:b.y,z:b.z});
+    }
   }else if(m.f==='lift'){
     // Boss 搭电梯: 井口电弧 + 电梯声
     sparks(a.x,a.y+0.4,a.z,0,1,0,10,3.8,0x9fe4ff);
@@ -13600,13 +13887,14 @@ function olDelayedFx(dt){
       if(dist<28&&typeof AU.glass==='function')AU.glass(d);
       if(ON.mode==='human'&&!player.dead&&dist<15)player.shake=Math.max(player.shake,0.4);
     }else{
-      // 落地: 地面冲击波 + 尘烟 + 闷响 + 震屏
-      try{shock(d.x,d.y+0.06,d.z,9,0.55,0.9);}catch(err){}
-      try{sparks(d.x,d.y+0.2,d.z,0,1,0,20,6.4,0xffc27a);}catch(err){}
-      for(let k=0;k<8;k++)try{emit(PS.smoke,d.x+(Math.random()-0.5)*1.5,d.y+0.3,d.z+(Math.random()-0.5)*1.5,(Math.random()-0.5)*3.4,0.9+Math.random(),(Math.random()-0.5)*3.4,0.7+Math.random()*0.6,0.5,0.52,0.48,0.44,0.6,-0.08,1.6,2.2);}catch(err){}
-      if(dist<34&&typeof AU.thud==='function')AU.thud(d,1.3);
-      if(ON.mode==='human'&&!player.dead&&dist<20)player.shake=Math.max(player.shake,clamp(1.25-dist/24,0.12,0.85));
-      if(ON.mode==='robot'&&ON.rb&&ON.rb.alive&&Math.hypot(ON.rb.pos.x-d.x,ON.rb.pos.z-d.z)<15)ON.rb.shake=Math.max(ON.rb.shake,0.5);
+      // 落地: 地面冲击波 + 尘烟 + 闷响 + 震屏 (翻越矮楼 low 时冲击范围/力度更大)
+      const big=d.low?1.35:1,spread=d.low?2.2:1.5;
+      try{shock(d.x,d.y+0.06,d.z,d.low?11:9,0.55+(d.low?0.12:0),0.9+(d.low?0.15:0));}catch(err){}
+      try{sparks(d.x,d.y+0.2,d.z,0,1,0,d.low?30:20,d.low?8.0:6.4,0xffc27a);}catch(err){}
+      for(let k=0;k<(d.low?12:8);k++)try{emit(PS.smoke,d.x+(Math.random()-0.5)*spread,d.y+0.3,d.z+(Math.random()-0.5)*spread,(Math.random()-0.5)*3.8,0.9+Math.random(),(Math.random()-0.5)*3.8,0.7+Math.random()*0.6,0.5,0.52,0.48,0.44,0.6,-0.08,1.6,2.2);}catch(err){}
+      if(dist<36&&typeof AU.thud==='function')AU.thud(d,1.3*big);
+      if(ON.mode==='human'&&!player.dead&&dist<22)player.shake=Math.max(player.shake,clamp(1.35-dist/24,0.12,0.95)*big);
+      if(ON.mode==='robot'&&ON.rb&&ON.rb.alive&&Math.hypot(ON.rb.pos.x-d.x,ON.rb.pos.z-d.z)<16)ON.rb.shake=Math.max(ON.rb.shake,0.5*big);
     }
   }
 }
@@ -14226,7 +14514,8 @@ function olAnimWorld(dt){
       e.mesh.visible=rb.alive&&rb.kind!=='drone'&&!ON.rbFp;
       if(rb.kind!=='drone'&&rb.lungeT>0)e.lunge=Math.max(e.lunge||0,rb.lungeT);
     }else{
-      const k=1-Math.exp(-14*dt);
+      // Boss 腾空/重落时纵向变化很大: 纵向跟踪收紧, 避免抛物线被平滑成"慢半拍"
+      const k=(e.isBoss&&(Math.abs(e._tp.y-e.pos.y)>0.8||e.jumpT>0))?1-Math.exp(-30*dt):1-Math.exp(-14*dt);
       const ox=e.pos.x,oy=e.pos.y,oz=e.pos.z;
       e.pos.x=lerp(e.pos.x,e._tp.x,k);e.pos.y=lerp(e.pos.y,e._tp.y,k);e.pos.z=lerp(e.pos.z,e._tp.z,k);
       e.vel.set((e.pos.x-ox)/dt,(e.pos.y-oy)/dt,(e.pos.z-oz)/dt);
@@ -14432,6 +14721,9 @@ function onlineTick(dt){
   if(ON.connected&&ON.ws){ON.pingAcc+=dt;if(ON.pingAcc>2.5){ON.pingAcc=0;olPing();}}
   if(ON.paused)return;
   if(ON.mode==='human'){
+    // 联机人类帧没有单机 updInteract 的每帧 setPrompt(null): 这里统一清掉上一帧的交互提示,
+    // 否则 updSaberCharge 一旦在汽车旁设置过「按住 E 连接汽车电池充能」, 走开后也会一直挂在眼前
+    setPrompt(null);
     if(!player.dead){
       updVert(dt);updatePlayer(dt);updateWeapons(dt);updateViewModel(dt);updSaberCharge(dt);
       updPickups(dt);   // 联机中掉落的武器(如打碎武器箱掉出的光剑)仍可拾取; 固定补给点已在加入时隐藏且 active=false
@@ -14522,7 +14814,8 @@ emp=function(){
 function olStartAdmin(){
   ON.mode='admin';ON.kind='admin';ON.adminMode=true;ON.active=false;ON.paused=false;ON.pid=0;ON.myBid=0;ON.rb=null;ON.tabDown=false;
   ON.hitBosses.clear();ON.delayedFx.length=0;
-  if(ON.roster&&ON.roster.cfg&&ON.roster.cfg.musicTrack!==undefined)olApplyRoomTrack(ON.roster.cfg.musicTrack);
+  ON.followRoom=true;
+  if(ON.roster&&ON.roster.cfg&&ON.roster.cfg.musicTrack!==undefined)olApplyRoomTrack(ON.roster.cfg.musicTrack,true);
   ON.acam={x:0,y:86,z:98,yaw:0,pitch:-0.72,speed:28};
   ON.amdx=0;ON.amdy=0;ON.adrag=false;
   olClearProxies();try{clearEnemies();}catch(e){}
@@ -14568,7 +14861,8 @@ function olUpdateAdminPanel(force){
   const setVal=(id,v)=>{const el=$(id);if(el&&document.activeElement!==el&&el.dataset.dirty!=='1'&&el.value!==String(v))el.value=v;};
   setVal('ap-max',m.maxH);setVal('ap-bd',m.cfg.baseDogs);setVal('ap-id',m.cfg.incDogs);setVal('ap-bu',m.cfg.baseDrones);setVal('ap-iu',m.cfg.incDrones);setVal('ap-cap',m.cfg.maxBots);
   setVal('ap-boss',m.cfg.bossEvery!==undefined?m.cfg.bossEvery:5);
-  setVal('ap-music',m.cfg.musicTrack!==undefined?m.cfg.musicTrack:0);
+  // 房间音乐下拉用最新的权威值 ON.roomTrack(由 ev music / admack 立即更新), 避免旧 roster 的 cfg.musicTrack 把下拉顶回旧值
+  setVal('ap-music',(ON.roomTrack!==null&&ON.roomTrack!==undefined)?ON.roomTrack:(m.cfg.musicTrack!==undefined?m.cfg.musicTrack:0));
   setVal('ap-rest',ON.restSec);
   const rows=[];
   for(const h of m.humans)rows.push({pid:h.id,name:h.name,team:'h',kind:'human',alive:h.alive,k:h.kills,d:h.deaths,s:h.score,rs:h.rs,ping:h.ping});
@@ -14649,8 +14943,8 @@ function olCleanupWorld(){
   if(ON.stationRoot)ON.stationRoot.visible=false;
   ON.supCool=0;ON.rbFp=false;
   ON.hitBosses.clear();ON.delayedFx.length=0;
-  // 离开联机/退出观察: 恢复玩家自己设置里选的曲目(战斗中由管理员房间曲目接管)
-  ON.roomTrack=null;
+  // 离开联机/退出观察: 恢复玩家自己设置里选的曲目(战斗中默认跟随房间曲目, 也可在设置里自选个人曲目)
+  ON.roomTrack=null;ON.followRoom=true;
   if(typeof AU.setTrack==='function')AU.setTrack(clamp((S&&S.track!==undefined?S.track:0)|0,0,5));
   if(typeof syncSettings==='function')syncSettings();
   try{resetPickups();}catch(e){}   // 清掉联机中掉落的武器(光剑拾取物)并恢复单机固定补给点
@@ -15367,7 +15661,8 @@ function bossP(e){const p=e.parts;if(!p)return null;return p.parts?p.parts:p;}
 function bossCommonAnim(e,dt,P,cadence){
   const sp=Math.hypot(e.vel.x||0,e.vel.z||0);
   e.walkP=(e.walkP||0)+sp*dt*cadence;
-  const amp=clamp(sp/5.2,0,1),air=clamp(Math.abs(e.vel.y||0)/5,0,1);
+  // 腾空状态: 纵向速度大 或 处于跳跃预约时间(横越楼顶时纵向速度接近 0, 仍保持收腿姿态)
+  const amp=clamp(sp/5.2,0,1),air=clamp(Math.max(Math.abs(e.vel.y||0)/5,(e.jumpT||0)>0?1:0),0,1);
   const t=e._vt=(e._vt||0)+dt,sd=e.seed||0,ph=e.walkP;
   const s=Math.sin(ph),c=Math.cos(ph);
   // 双腿交替摆动 + 屈膝; 腾空时收腿
@@ -15387,6 +15682,7 @@ function animateTesla(e,dt,pp,eyeY){
   const P=bossP(e);if(!P)return;
   const B=bossCommonAnim(e,dt,P,1.72),t=B.t,s=B.s,amp=B.amp;
   e.strikeT=Math.max(0,(e.strikeT||0)-dt);
+  e.jumpT=Math.max(0,(e.jumpT||0)-dt);
   e.coilFlash=Math.max(0,(e.coilFlash||0)-dt*2.6);
   const st=e.strikeT>0?clamp(e.strikeT/0.34,0,1):0;
   // 摆臂 + 出手时右臂前伸(电弧掌)
@@ -15410,6 +15706,7 @@ function animateUnitree(e,dt,pp,eyeY){
   const P=bossP(e);if(!P)return;
   const B=bossCommonAnim(e,dt,P,1.56),t=B.t,s=B.s,amp=B.amp;
   e.strikeT=Math.max(0,(e.strikeT||0)-dt);
+  e.jumpT=Math.max(0,(e.jumpT||0)-dt);
   const st=e.strikeT>0?clamp(e.strikeT/0.30,0,1):0;
   // 厚重摆臂 + 出手时双臂高举前砸
   P.armL.rotation.x=-s*0.36*amp;
@@ -15619,7 +15916,7 @@ function act(a){
   }
   else if(a.startsWith('q-')){S.quality=a.slice(2);saveS();applyQuality();syncSettings();}
   else if(a==='music-on'||a==='music-off'){S.music=a==='music-on';saveS();AU.setMusic(S.music);syncSettings();}
-  else if(a.startsWith('track-')){const i=clamp(+a.slice(6)|0,0,5);if(!(ON.active&&ON.roomTrack!==undefined&&ON.roomTrack!==null)){S.track=i;saveS();AU.setTrack(i);syncSettings();}}
+  else if(a.startsWith('track-')){setUserTrack(+a.slice(6)|0);}
 }
 
 // ---------- 标题画面环绕镜头 ----------
@@ -15683,7 +15980,7 @@ async function boot(){
   }
 }
 // 调试 / 自动化测试接口
-window.NB={G,player,ENEMIES,relays,keys,mouse,S,AU,NAV,WEAPONS,WS,saber,pickups,GUNS,colliders,BLD,BLDS,MAPRECT,SPAWN_PTS,
+window.NB={G,player,ENEMIES,relays,keys,mouse,S,AU,TRACKS,NAV,WEAPONS,WS,saber,pickups,GUNS,colliders,BLD,BLDS,MAPRECT,SPAWN_PTS,PLAY_RECTS,
   get curW(){return curW;},
   saberConst:{MAX:SABER_MAX,LEN:SABER_LEN,LABEL:SABER_LABEL,DRAIN:SABER_DRAIN,HIT_COST:SABER_HIT_COST,DMG:SABER_DMG},
   online:ON,
