@@ -17,7 +17,8 @@ const r3 = v => Math.round(v * 1000) / 1000;
 // 波次配置: 第 1 波 baseDogs+baseDrones 台(默认 12 狗 + 6 无人机 = 原 4+2 的三倍), 之后每波按 growPct% 复利增长(默认 +50%)
 // 每波机器人在 spawnWindowMs(默认 120000ms) 内均匀逐个从地图外缘出生并走进战区; 总数受 maxBots 限制(未清完的旧机器保留叠加)
 // Boss 每 bossEvery 波(默认 3)出 2 台(特斯拉+宇树), 数量始终固定为这 2 台; 每档血量 +bossHpPct%(默认 10% 基础血量), 存活则原地升级/阵亡则补齐
-const CFG_DEF = { maxHumans: 20, baseDogs: 12, baseDrones: 6, growPct: 50, maxBots: 400, bossEvery: 3, bossHpPct: 10, spawnWindowMs: 120000, musicTrack: 0 };
+// maxBots 默认 80(止血: v2.1 临时放到 400 导致 400 只机器人时服务端 tick p95 43~44ms / 客户端 8.4ms 每帧, 已调回 80; 管理员可随时调高到 1000)
+const CFG_DEF = { maxHumans: 20, baseDogs: 12, baseDrones: 6, growPct: 50, maxBots: 80, bossEvery: 3, bossHpPct: 10, spawnWindowMs: 120000, musicTrack: 0 };
 // Boss(特斯拉=kind2 / 宇树=kind3): 血量与攻击力都是机器狗的 10 倍; 速度极快; 体积是人的两倍(半径 0.85 高 3.2)
 // 攻击双模式: 近身直接殴打(meleeR / meleeDmg) + 远程武器(gunR / gunDmg: 特斯拉=电弧, 宇树=肩载能量炮)
 const BOT_DEF = {
