@@ -14,7 +14,10 @@ const clamp = (v, a, b) => v < a ? a : (v > b ? b : v);
 const r2 = v => Math.round(v * 100) / 100;
 const r3 = v => Math.round(v * 1000) / 1000;
 
-const CFG_DEF = { maxHumans: 20, baseDogs: 4, incDogs: 2, baseDrones: 2, incDrones: 1, maxBots: 80, bossEvery: 5, musicTrack: 0 };
+// 波次配置: 第 1 波 baseDogs+baseDrones 台(默认 12 狗 + 6 无人机 = 原 4+2 的三倍), 之后每波按 growPct% 复利增长(默认 +50%)
+// 每波机器人在 spawnWindowMs(默认 120000ms) 内均匀逐个从地图外缘出生并走进战区; 总数受 maxBots 限制(未清完的旧机器保留叠加)
+// Boss 每 bossEvery 波(默认 3)出 2 台(特斯拉+宇树), 数量始终固定为这 2 台; 每档血量 +bossHpPct%(默认 10% 基础血量), 存活则原地升级/阵亡则补齐
+const CFG_DEF = { maxHumans: 20, baseDogs: 12, baseDrones: 6, growPct: 50, maxBots: 400, bossEvery: 3, bossHpPct: 10, spawnWindowMs: 120000, musicTrack: 0 };
 // Boss(特斯拉=kind2 / 宇树=kind3): 血量与攻击力都是机器狗的 10 倍; 速度极快; 体积是人的两倍(半径 0.85 高 3.2)
 // 攻击双模式: 近身直接殴打(meleeR / meleeDmg) + 远程武器(gunR / gunDmg: 特斯拉=电弧, 宇树=肩载能量炮)
 const BOT_DEF = {
@@ -111,6 +114,13 @@ class Room {
     this.gDog = this.buildStreetGrid(DOG_STEP, DOG_H, DOG_R + 0.1);
     this.gBoss = this.buildStreetGrid(BOSS_STEP, BOSS_H, BOSS_R + 0.1);
     this.compBoss = this.buildComps(this.gBoss);
+    this.compDog = this.buildComps(this.gDog);
+    // 地图外缘出生环: 沿 96 个角度从最外圈向内找可站立点(半径≥96m), 波次机器人从外缘均匀走进来, 不在战区中间凭空出现
+    this.edgeDog = this.buildEdgeRing(DOG_BODY, 96);
+    this.edgeBoss = this.buildEdgeRing(BOSS_BODY, 96);
+    if (timing && timing.spawnWindow !== undefined) this.cfg.spawnWindowMs = Math.max(0, timing.spawnWindow | 0);
+    this.waveQueue = null;            // 当前波次的陆续出生队列 { wave, list, total, startAt, dur, spawned, phase }
+    this._mgFxTok = 1;                // NPC 机枪曳光 FX 令牌桶(高密度交火时限流, 保证网络/客户端不卡)
     // 室内楼层网格(首次用到时构建) + 楼层 A* 复用缓冲
     this._fg = new Map();
     let maxCells = 16;
@@ -428,16 +438,65 @@ class Room {
     if (kTo > kFrom) return [P(ud, vs), P(uw, vs), P(uw, vn), P(ue, vn), P(ue, vs), P(ud, vs), P(ud, vl, 0)];
     return [P(ud, vs), P(ue, vs), P(ue, vn), P(uw, vn), P(uw, vs), P(ud, vs), P(ud, vl, 0)];
   }
-  // 通知周围机械(狗/无人机)一起包抄
-  alertNear(bx, bz, h, rad, exceptBid) {
-    const now = this.now;
-    for (const o of this.bots.values()) {
-      if (o.bid === exceptBid || !o.alive || o.ctrl || o.kind >= 2) continue;
-      if (Math.hypot(o.x - bx, o.z - bz) > rad) continue;
-      if (o.state === 'hunt' && o.targetPid === h.pid && now - o.lastSeenT < 1200) continue;
-      o.state = 'hunt'; o.targetPid = h.pid; o.lastSeen = { x: h.x, y: h.y, z: h.z }; o.lastSeenT = now; o.alertT = now; o.repathT = 0; if (!this.stairTransit(o)) o.route = null; o.idleUntil = 0;
-      if (o.kind === 1) { o.droneGoal = null; o.routeDest = null; }
+  // 让一台机器进入追击: 目标为人类 h, 并在 holdMs 内不因短暂丢失视野而放弃(足够跨楼/上下楼赶到)
+  // 返回 true 表示状态被这次信号刷新(已在追击同一目标且 1s 内刚更新过的返回 false)
+  alertBot(o, h, now, holdMs, opt) {
+    if (!o || !o.alive || o.ctrl) return false;
+    opt = opt || {};
+    const hp = h ? h.pid : 0;
+    if (h && !opt.force && o.state === 'hunt' && o.targetPid === hp && now - o.lastSeenT < 1000) { o.alertUntil = Math.max(o.alertUntil || 0, now + (holdMs || 15000) * 0.5); return false; }
+    o.state = 'hunt'; o.targetPid = hp;
+    if (h) { o.lastSeen = { x: h.x, y: h.y, z: h.z }; o.lastSeenT = now; }
+    if (o.kind === 1) { o.droneGoal = null; o.routeDest = null; if (h) o.alt = clamp(h.y + 5, 4, 18); }
+    if (o.kind >= 2) { o.bsub = null; o.patrolTgt = null; o.searchTgt = null; o.route = null; }
+    if (!this.stairTransit(o)) o.route = null;
+    o.alertT = now; o.alertUntil = Math.max(o.alertUntil || 0, now + (holdMs || 15000));
+    o.repathT = 0; o.idleUntil = 0;
+    return true;
+  }
+  // 信号扩散: 通知点位(bx,bz)附近 rad 内的同伴赶往人类 h 的当前位置, 被叫到的同伴再向外中继(maxHop 级, 每级半径 relay 倍)
+  // 受击时由被打的机器发信号, 目击时由目击者发信号: 周围同伴先聚集, 更远的听到中继后陆续赶来
+  alertPack(bx, bz, h, rad, exceptBid, opt) {
+    opt = opt || {};
+    const now = this.now, hold = opt.hold || 15000, relay = opt.relay === undefined ? 0.42 : opt.relay, maxHop = opt.maxHop === undefined ? 2 : opt.maxHop;
+    const visited = new Set(); if (exceptBid) visited.add(exceptBid);
+    let frontier = [[bx, bz]], n = 0, r = rad;
+    for (let hop = 0; hop <= maxHop && frontier.length; hop++) {
+      const reached = [];
+      for (const o of this.bots.values()) {
+        if (!o.alive || o.ctrl || visited.has(o.bid)) continue;
+        let near = false;
+        for (let i = 0; i < frontier.length; i++) { const f = frontier[i]; if (Math.hypot(o.x - f[0], o.z - f[1]) <= r) { near = true; break; } }
+        if (!near) continue;
+        visited.add(o.bid);
+        if (this.alertBot(o, h, now, hold)) n++;
+        if (o.state === 'hunt') reached.push(o);   // 刚被叫到或已在追同一目标的同伴都可以继续向外传
+      }
+      frontier = reached.map(o => [o.x, o.z]);
+      r *= relay;
     }
+    return n;
+  }
+  // NPC 机枪曳光 FX 令牌桶(按时间补充, 同一 tick 内多个机器人同时调用也只补一次): 单只枪狗 10 发/s 全量通过(测试与正常交火不受影响)
+  // 大量枪狗同时开火时把广播特效限到 ~50 条/s(伤害判定照常逐发结算, 只是远端曳光变稀疏)
+  mgFxAllow(now) {
+    if (this._mgFxT === undefined || this._mgFxT === null) { this._mgFxT = now; if (this._mgFxTok === undefined) this._mgFxTok = 1; }
+    else { const dt = clamp((now - this._mgFxT) / 1000, 0, 1); this._mgFxT = now; this._mgFxTok = Math.min(50, (this._mgFxTok || 0) + dt * 50); }
+    if (this._mgFxTok >= 1) { this._mgFxTok -= 1; return true; }
+    return false;
+  }
+  // 追击时是否该放弃并转搜索: 直接看见时不放弃; 被信号召集/受击的机器在 alertUntil 保护期内继续赶到最后目击点(走楼梯途中绝不打断), 到期仍没看到才转搜索
+  // 普通目击者丢失视野 5.5s 后搜索; 目标已离开房间 1.2s 后搜索
+  lostTarget(b, h, ls, visible, now) {
+    if (visible || !ls) return false;
+    const hold = (b.alertUntil || 0) > now, lost = now - b.lastSeenT;
+    if (hold) {
+      if (b.kind === 1) return lost > 17000;   // 无人机在楼外盘旋包围, 保护期内不放弃
+      const nearLs = Math.hypot(ls.x - b.x, ls.z - b.z) < 4.2 && Math.abs((ls.y || 0) - b.y) < 3.2;
+      if (nearLs && lost > 1500 && !this.stairTransit(b)) return true;   // 已赶到最后目击点附近仍没看到人 → 提前转入搜索
+      return lost > 20000;
+    }
+    return lost > 5500 || (!h && lost > 1200);
   }
   locate(x, y, z) {
     for (let i = 0; i < this.B.length; i++) {
@@ -660,33 +719,109 @@ class Room {
     if (!pick) { const c = cells[(Math.random() * cells.length) | 0]; pick = { x: c[0], z: c[1] }; }
     return pick;
   }
-  // 随机巡逻目标: 机器军团不知道人类在哪出生, 只能全图随机游走(街道 ~55% / 室内 ~45%), 不蹲守固定点
+  // 地图外缘出生环: 沿 96 个角度从最外圈向内找真实体积可站立点(半径≥96m, 且在 A* 网格内自由), 供波次机器人从地图边缘走进来
+  buildEdgeRing(body, minR) {
+    const pts = [], K = 96, cx = this.navOx + this.navN * this.navCs / 2, cz = this.navOz + this.navN * this.navCs / 2;
+    const grid = body === BOSS_BODY ? this.gBoss : this.gDog;
+    const comp = body === BOSS_BODY ? this.compBoss : this.compDog;
+    // 只保留与主战区(0,20 附近街道)连通的点: 避免刷在被围栏/楼群隔断的外缘死角里原地打转
+    const main = comp[this.cellIdx(0, 20)];
+    for (let k = 0; k < K; k++) {
+      const a = (k / K) * TAU; let found = null;
+      for (let r = 123; r >= minR; r -= 1) {
+        const x = cx + Math.cos(a) * r, z = cz + Math.sin(a) * r, ci = this.cellIdx(x, z);
+        if (this.insideBld(x, z, 1.2)) continue;
+        if (this.solidAt(x, 0, z, body.r, body.h, body.step)) continue;
+        if (grid[ci]) continue;
+        if (main && comp[ci] !== main) continue;
+        found = { x: r2(x), z: r2(z) }; break;
+      }
+      if (found) pts.push(found);
+    }
+    return pts;
+  }
+  // 从出生环取点: 按槽位均匀铺满一圈(phase 为每波随机相位), 并避开已有机器人
+  pickEdgePoint(ring, slot, total, phase, clearR) {
+    const L = ring ? ring.length : 0; if (!L) return null;
+    let idx0;
+    if (slot === undefined || slot === null || !total) idx0 = (Math.random() * L) | 0;
+    else idx0 = Math.floor(((slot + 0.5) / total + (phase || 0)) * L) % L;
+    const cr = clearR || 1.4;
+    for (let d = 0; d < L; d++) {
+      const p = ring[(idx0 + d) % L];
+      let clash = false;
+      for (const o of this.bots.values()) if (o.alive && Math.hypot(o.x - p.x, o.z - p.z) < cr) { clash = true; break; }
+      if (!clash) return p;
+    }
+    return ring[idx0];
+  }
+  // 战区中心附近街道点(Boss 从边缘刷出后先往内圈走)
+  pickCenterStreet(grid) {
+    const cells = this.streetCells; let pick = null;
+    if (!cells.length) return { x: 0, z: 0 };
+    for (let i = 0; i < 48; i++) {
+      const c = cells[(Math.random() * cells.length) | 0];
+      const x = c[0] + (Math.random() - 0.5) * 1.2, z = c[1] + (Math.random() - 0.5) * 1.2;
+      if (Math.abs(x) > 62 || Math.abs(z) > 62) continue;
+      if (grid && grid[this.cellIdx(x, z)]) continue;
+      pick = { x, z }; break;
+    }
+    if (!pick) { const p = this.pickStreet(10, 0, 0, grid); pick = { x: p.x, z: p.z }; }
+    return pick;
+  }
+  // 随机巡逻目标: 机器军团不知道人类在哪出生, 只能全图游走(街道 ~55% / 室内 ~45%), 不蹲守固定点
+  // 分散策略: 每只狗选目标时按"离其它机器人当前位置/目的地尽量远 + 楼栋/楼层占用越少越优先"打分, 避免几只狗扎堆钻同一栋楼/同一条街
   roamGoal(b) {
     const cur = this.locate(b.x, b.y, b.z);
-    const pickIndoor = () => {
-      let fallback = null, fbD = -1;
-      for (let i = 0; i < 12; i++) {
-        const s = this.spawns[(Math.random() * this.spawns.length) | 0];
-        const sameB = cur.bi >= 0 && s.b === cur.bi;
-        const dx = s.x - b.x, dz = s.z - b.z;
-        // 同栋同层且就在脚边 → 跳过; 同栋楼较高概率放弃, 避免一直在同一栋楼里打转
-        if (sameB && s.k === cur.k && Math.hypot(dx, dz) < 14) continue;
-        if (sameB && Math.random() < 0.65) continue;
-        const d = Math.hypot(dx, dz) + Math.abs(s.y - b.y) * 1.8;
-        // 随机接受一个"够远"的候选(而不是永远选最远), 这样各栋楼/各层都能被巡逻到
-        if (d >= 22 && Math.random() < 0.6) return { x: s.x, y: s.y, z: s.z };
-        if (d > fbD) { fbD = d; fallback = { x: s.x, y: s.y, z: s.z }; }
+    const others = [];
+    const bldOcc = new Array(this.B.length).fill(0), floorOcc = new Map();
+    for (const o of this.bots.values()) {
+      if (o === b || !o.alive || o.ctrl) continue;
+      others.push([o.x, o.z]);
+      if (o.routeDest) others.push([o.routeDest.x, o.routeDest.z]);
+      if (o.droneGoal) others.push([o.droneGoal.x, o.droneGoal.z]);
+      const load = this.locate(o.x, o.y, o.z), rd = o.routeDest;
+      const pairs = [[load.bi, load.k]];
+      if (rd && rd.bi !== undefined) pairs.push([rd.bi, rd.k || 0]);
+      for (const pr of pairs) {
+        if (pr[0] < 0) continue;
+        bldOcc[pr[0]]++; const fk = pr[0] + ':' + pr[1]; floorOcc.set(fk, (floorOcc.get(fk) || 0) + 1);
       }
-      return fallback;
-    };
-    if (Math.random() < 0.55 || !this.spawns.length) {
-      const p = this.pickStreet(30, b.x, b.z, this.gDog);
-      return { x: p.x, y: 0, z: p.z };
     }
-    const t = pickIndoor();
-    if (t) return t;
-    const p = this.pickStreet(20, b.x, b.z, this.gDog);
-    return { x: p.x, y: 0, z: p.z };
+    const minDist = (x, z) => { let m = 1e9; for (let i = 0; i < others.length; i++) { const d = Math.hypot(others[i][0] - x, others[i][1] - z); if (d < m) m = d; } return m === 1e9 ? 60 : m; };
+    const rnd = () => (Math.random() - 0.5) * 8;
+    const entering = !!b.entering;   // 刚从地图外缘刷出: 第一站必须往战区里面走, 不沿边缘打转
+    let bestIn = null, bestInScore = -1e9, bestSt = null, bestStScore = -1e9;
+    if (this.spawns.length) {
+      for (let i = 0; i < 20; i++) {
+        const s = this.spawns[(Math.random() * this.spawns.length) | 0];
+        if (cur.bi === s.b && cur.k === s.k && Math.hypot(s.x - b.x, s.z - b.z) < 14) continue;
+        if (cur.bi === s.b && Math.random() < 0.55) continue;
+        let sc = Math.min(34, minDist(s.x, s.z)) + rnd() - bldOcc[s.b] * 7 - (floorOcc.get(s.b + ':' + s.k) || 0) * 5;
+        if (cur.bi === s.b) sc -= 5;
+        if (entering && Math.hypot(s.x, s.z) > 85) sc -= 15;
+        if (sc > bestInScore) { bestInScore = sc; bestIn = { x: s.x, y: s.y, z: s.z, bi: s.b, k: s.k }; }
+      }
+    }
+    if (this.streetCells.length) {
+      for (let i = 0; i < 18; i++) {
+        const c = this.streetCells[(Math.random() * this.streetCells.length) | 0];
+        const x = c[0] + (Math.random() - 0.5) * 1.2, z = c[1] + (Math.random() - 0.5) * 1.2;
+        if (this.gDog[this.cellIdx(x, z)]) continue;
+        const d0 = Math.hypot(x - b.x, z - b.z);
+        if (d0 < 18) continue;
+        if (cur.bi < 0 && d0 < 22) continue;
+        if (entering && Math.max(Math.abs(x), Math.abs(z)) > 70) continue;
+        let sc = Math.min(34, minDist(x, z)) + rnd() - (d0 < 26 ? 6 : 0);
+        if (sc > bestStScore) { bestStScore = sc; bestSt = { x, y: 0, z }; }
+      }
+    }
+    let tgt = null;
+    if (bestIn && bestSt) tgt = Math.random() < 0.55 ? bestSt : bestIn;
+    else tgt = bestIn || bestSt;
+    if (!tgt) { const p = this.pickStreet(20, b.x, b.z, this.gDog); tgt = { x: p.x, y: 0, z: p.z }; }
+    b.entering = false;
+    return tgt;
   }
   join(conn, team, kind) {
     if (conn.role) return { ok: false, err: '你已经在战场中,请先退出当前阵营' };
@@ -753,16 +888,18 @@ class Room {
     opt = opt || {};
     const D = kind === 0 ? BOT_DEF.DOG : kind === 1 ? BOT_DEF.DRONE : kind === 2 ? BOT_DEF.TESLA : BOT_DEF.UNITREE;
     const boss = kind >= 2;
+    // Boss 血量随波次档位提升(每 3 关 +10% 基础血量); 其它机器人用基础值
+    const hp0 = boss ? Math.round(D.hp * (opt.hpScale !== undefined ? opt.hpScale : this.bossHpScale(this.wave))) : D.hp;
     const b = {
       bid: this.nextBid++, kind, ctrl: opt.ctrl || 0, waveBot: !!opt.waveBot,
-      x, y, z, yaw: Math.random() * TAU, hp: D.hp, maxHp: D.hp, armor: D.armor, alive: true,
-      state: 'patrol', targetPid: 0, lastSeen: null, lastSeenT: 0, alertT: 0,
+      x, y, z, yaw: Math.random() * TAU, hp: hp0, maxHp: hp0, armor: D.armor, alive: true,
+      state: 'patrol', targetPid: 0, lastSeen: null, lastSeenT: 0, alertT: 0, alertUntil: 0, signalT: 0,
       route: null, pi: 0, routeDest: null, repathT: 0, idleAt: 0, idleUntil: 0, searchUntil: 0,
       fireT: 0.8 + Math.random() * 1.6, lungeCD: 0.6 + Math.random(), lungeT: 0, lungeTarget: 0, lungeTo: null,
       alt: kind === 1 ? 5 + Math.random() * 2.5 : 0, flank: (this.nextBid % 2) ? 1 : -1, seed: Math.random() * 100,
       stuckT: 0, lastX: x, lastZ: z, lastPosT: this.now || Date.now(),
       orbit: Math.random() * TAU, orbitDir: Math.random() < 0.5 ? -1 : 1, droneGoal: null,
-      gun: false, ammo: 0, mgT: 0, vy: 0, hitWall: false
+      gun: false, ammo: 0, mgT: 0, vy: 0, hitWall: false, entering: false, bossTier: boss ? Math.max(1, Math.floor((this.wave || 1) / Math.max(1, this.cfg.bossEvery | 0))) : 0
     };
     // 第 6 波起 NPC 机械狗自带背挂机枪; 玩家控制的机器狗(opt.ctrl)不带, 弹药由玩家自己补给
     if (kind === 0 && !opt.ctrl && this.wave >= DOG_GUN_WAVE) { b.gun = true; b.ammo = BOT_DEF.DOG.npcAmmo; }
@@ -775,25 +912,104 @@ class Room {
     this.bots.set(b.bid, b);
     return b;
   }
-  spawnAI(kind, waveBot) {
-    if (kind >= 2) return this.spawnBoss(kind, waveBot);
-    let p;
-    if (kind === 0) { const p0 = this.pickStreet(24, undefined, undefined, this.gDog); const q = this.safeSpot(p0.x, p0.z, DOG_R, DOG_H, DOG_STEP, this.gDog); p = { x: q[0], z: q[1] }; }
-    else p = this.pickStreet(24);
+  // 波次刷怪: opt.edge=true 时从地图外缘出生环刷出(按槽位均匀铺满一圈); 不带 opt 时保留旧的随机街道点(供测试/调试直接调用)
+  spawnAI(kind, waveBot, opt) {
+    if (kind >= 2) return this.spawnBoss(kind, waveBot, opt);
+    opt = opt || {};
+    let p = null;
+    if (opt.edge || opt.slot !== undefined) {
+      const q = this.pickEdgePoint(this.edgeDog, opt.slot, opt.total, opt.phase, kind === 0 ? 1.3 : 2.0);
+      if (q) {
+        if (kind === 0) { const sf = this.safeSpot(q.x, q.z, DOG_R, DOG_H, DOG_STEP, this.gDog); p = { x: sf[0], z: sf[1] }; }
+        else p = { x: q.x, z: q.z };
+      }
+    }
+    if (!p) {
+      if (kind === 0) { const p0 = this.pickStreet(24, undefined, undefined, this.gDog); const q = this.safeSpot(p0.x, p0.z, DOG_R, DOG_H, DOG_STEP, this.gDog); p = { x: q[0], z: q[1] }; }
+      else p = this.pickStreet(24);
+    }
     const b = this.mkBot(kind, p.x, kind === 1 ? 5 + Math.random() * 2.5 : 0, p.z, { waveBot });
+    if (opt.edge || opt.slot !== undefined) b.entering = true;
     this.ev({ e: 'spawn', kind, bid: b.bid, x: r2(b.x), y: r2(b.y), z: r2(b.z) });
     return b;
   }
-  // Boss(特斯拉=2 / 宇树=3): 出生在楼外街道(真实体积: 只取 Boss 网格里可站立且不与任何碰撞盒重叠的位置)
-  spawnBoss(kind, waveBot) {
-    const p0 = this.pickStreet(30, undefined, undefined, this.gBoss);
-    const p = this.safeSpot(p0.x, p0.z, BOSS_R, BOSS_H, BOSS_STEP, this.gBoss);
-    const b = this.mkBot(kind, p[0], 0, p[1], { waveBot: !!waveBot });
+  // Boss 血量倍率: 每 bossEvery 波升 1 档, 每档 +bossHpPct% 基础血量(第 3 波 100%, 第 6 波 110%, 第 9 波 120% …)
+  bossHpScale(w) {
+    const n = this.cfg.bossEvery | 0; if (n <= 0) return 1;
+    const tier = Math.floor((w || 0) / n);
+    if (tier < 1) return 1;
+    return 1 + (tier - 1) * clamp(+this.cfg.bossHpPct || 0, 0, 100) / 100;
+  }
+  // Boss(特斯拉=2 / 宇树=3): 从地图外缘 Boss 环刷出(真实体积安全点), 波次 Boss 走进内圈巡逻
+  spawnBoss(kind, waveBot, opt) {
+    opt = opt || {};
+    let p = null;
+    const ring = this.edgeBoss || [];
+    if (ring.length) {
+      const q = this.pickEdgePoint(ring, opt.slot, opt.total, opt.phase, 2.2);
+      if (q) { const sf = this.safeSpot(q.x, q.z, BOSS_R, BOSS_H, BOSS_STEP, this.gBoss); p = { x: sf[0], z: sf[1] }; }
+    }
+    if (!p) { const p0 = this.pickStreet(30, undefined, undefined, this.gBoss); const sf = this.safeSpot(p0.x, p0.z, BOSS_R, BOSS_H, BOSS_STEP, this.gBoss); p = { x: sf[0], z: sf[1] }; }
+    const scale = opt.hpScale !== undefined ? opt.hpScale : this.bossHpScale(this.wave);
+    const b = this.mkBot(kind, p.x, 0, p.z, { waveBot: !!waveBot, hpScale: scale });
+    if (waveBot) { const c = this.pickCenterStreet(this.gBoss); b.patrolTgt = { x: c.x, z: c.z }; b.idleUntil = (this.now || 0) + 300 + Math.random() * 400; }
     this.ev({ e: 'spawn', kind, bid: b.bid, x: r2(b.x), y: 0, z: r2(b.z) });
-    this.ev({ e: 'boss', id: b.bid, kind, name: BOSS_NAME[kind], x: r2(b.x), y: 0, z: r2(b.z) });
+    this.ev({ e: 'boss', id: b.bid, kind, name: BOSS_NAME[kind], x: r2(b.x), y: 0, z: r2(b.z), maxHp: b.maxHp });
     return b;
   }
   bossesForWave(w) { const n = this.cfg.bossEvery | 0; return n > 0 && w > 0 && w % n === 0; }
+  // Boss 波同步: 始终保持 2 台波次 Boss(特斯拉+宇树); 存活的原地升到新档血量, 阵亡/缺失的按新档补齐
+  spawnBossWave(phase) {
+    const n = this.cfg.bossEvery | 0;
+    if (!this.bossesForWave(this.wave)) return 0;
+    const tier = Math.max(1, Math.floor(this.wave / n));
+    const scale = this.bossHpScale(this.wave);
+    let count = 0;
+    for (let ki = 0; ki < BOSS_KINDS.length; ki++) {
+      const kind = BOSS_KINDS[ki], D = kind === 2 ? BOT_DEF.TESLA : BOT_DEF.UNITREE;
+      const want = Math.round(D.hp * scale);
+      let ex = null;
+      for (const o of this.bots.values()) if (o.alive && !o.ctrl && o.waveBot && o.kind === kind) { ex = o; break; }
+      if (ex) {
+        const oldMax = ex.maxHp || D.hp;
+        if (want !== oldMax) { ex.maxHp = want; ex.hp = Math.min(want, ex.hp + Math.max(0, want - oldMax)); }
+        ex.bossTier = tier;
+        this.ev({ e: 'boss', id: ex.bid, kind, name: BOSS_NAME[kind], x: r2(ex.x), y: r2(ex.y), z: r2(ex.z), maxHp: want, up: 1 });
+      } else {
+        const b = this.spawnBoss(kind, true, { slot: ki, total: BOSS_KINDS.length, phase: phase || 0, hpScale: scale });
+        b.bossTier = tier;
+      }
+      count++;
+    }
+    return count;
+  }
+  // 构建本波的陆续出生队列: 狗/无人机按比例交错排列(保持比例且均匀), 出生时间在前 spawnWindowMs 内均匀铺开
+  beginWaveSpawns(now, cnt) {
+    const total = (cnt.dogs | 0) + (cnt.drones | 0), list = [];
+    for (let i = 0; i < total; i++) {
+      const isDrone = Math.floor((i + 1) * cnt.drones / total) > Math.floor(i * cnt.drones / total);
+      list.push(isDrone ? 1 : 0);
+    }
+    const win = Math.max(0, +this.cfg.spawnWindowMs || 0);
+    const dur = win <= 0 ? 0 : Math.min(win, Math.max(0, this.waveMs - 2000));
+    this.waveQueue = { wave: this.wave, total, list, dogs: cnt.dogs | 0, drones: cnt.drones | 0, startAt: now, dur, spawned: 0, phase: Math.random() };
+    return this.waveQueue;
+  }
+  // 每 0.1s 推进出生队列: 到点的才刷出; 场上达到 maxBots 时暂缓(等有空位继续补上, 实现旧怪未清完新波叠加)
+  tickWaveSpawns(now) {
+    const q = this.waveQueue; if (!q || q.wave !== this.wave) return;
+    const cap = Math.max(1, this.cfg.maxBots | 0);
+    let budget = q.dur <= 0 ? 99999 : 8;   // 每 tick 最多 8 只, 避免大波次单帧卡顿
+    while (q.spawned < q.total && budget-- > 0) {
+      const i = q.spawned;
+      const due = q.dur <= 0 ? q.startAt : q.startAt + q.dur * (i / q.total);
+      if (now + 0.5 < due) break;
+      if (this.bots.size >= cap) break;
+      const kind = q.list[i];
+      this.spawnAI(kind, true, { edge: true, slot: i, total: q.total, phase: q.phase });
+      q.spawned++;
+    }
+  }
   spawnRobotPlayerBot(R, now) {
     const kind = R.kind === 'drone' ? 1 : 0;
     let p = this.pickStreet(26, undefined, undefined, this.gDog);
@@ -806,51 +1022,49 @@ class Room {
     return b;
   }
   removeBot(bid) { const b = this.bots.get(bid); if (b) { b.alive = false; this.bots.delete(bid); } }
-  clearBots() { this.bots.clear(); }
+  clearBots() { this.bots.clear(); this.waveQueue = null; if (this._packT) this._packT.clear(); }
   waveCounts(w) {
     const c = this.cfg;
-    let dogs = Math.max(0, c.baseDogs + c.incDogs * (w - 1));
-    let drones = Math.max(0, c.baseDrones + c.incDrones * (w - 1));
-    const cap = c.maxBots;
-    if (dogs + drones > cap) { const scale = cap / (dogs + drones); dogs = Math.floor(dogs * scale); drones = cap - dogs; }
-    if (cap >= 2) { if (dogs < 1 && c.baseDogs + c.incDogs >= 1) dogs = 1; if (drones < 1 && c.baseDrones + c.incDrones >= 1 && dogs + 1 <= cap) drones = 1; }
-    return { dogs, drones };
+    const baseD = Math.max(0, c.baseDogs | 0), baseU = Math.max(0, c.baseDrones | 0), base = baseD + baseU;
+    if (!base) return { dogs: 0, drones: 0 };
+    const gp = clamp((+c.growPct || 0) / 100, 0, 3);
+    const cap = Math.max(0, c.maxBots | 0);
+    let total = Math.round(base * Math.pow(1 + gp, Math.max(0, (w | 0) - 1)));
+    if (total > cap) total = cap;
+    if (total <= 0) return { dogs: 0, drones: 0 };
+    let dogs = Math.round(total * baseD / base);
+    if (cap >= 2 && baseD > 0 && baseU > 0 && total >= 2) { if (dogs < 1) dogs = 1; if (total - dogs < 1) dogs = total - 1; }
+    return { dogs, drones: total - dogs };
   }
   startWave(now) {
     if (this.humans.size === 0) { this.goWaiting(now); return; }
+    this.waveQueue = null;
     let cnt = this.waveCounts(this.wave);
     if (cnt.dogs + cnt.drones <= 0) cnt = { dogs: 1, drones: 0 }; // 管理员把数量全设为 0 时也至少来 1 只, 避免波次瞬间空转
     this.setPhase('wave', 0);
-    for (let i = 0; i < cnt.dogs; i++) this.spawnAI(0, true);
-    for (let i = 0; i < cnt.drones; i++) this.spawnAI(1, true);
-    let nb = 0;
-    if (this.bossesForWave(this.wave)) { this.spawnBoss(2, true); this.spawnBoss(3, true); nb = 2; }
+    const q = this.beginWaveSpawns(now, cnt);
+    const nb = this.spawnBossWave(q.phase);
     for (const h of this.humans.values()) { if (h.conn && h.conn.user) { const u = h.conn.user; if ((u.bestWave || 0) < this.wave) { u.bestWave = this.wave; this.saveSoon(); } } }
     this.nextWaveAt = now + this.waveMs; this.lastClearWave = 0;
     this.rosterDirty = true;
     this.ev({ e: 'wave', n: this.wave, dogs: cnt.dogs, drones: cnt.drones, bosses: nb, nw: this.nextWaveAt });
+    this.tickWaveSpawns(now);
   }
-  // 倒计时到点: 无论场上还有没有旧机器, 新一波继续压上(总数不超过 maxBots)
+  // 倒计时到点: 无论场上还有没有旧机器, 新一波继续压上(旧机器保留, 新波在 2 分钟内均匀刷出, 总数受 maxBots 限制)
   spawnNextWave(now) {
     if (this.humans.size === 0) { this.goWaiting(now); return; }
     this.wave++;
     // 进入第 6 波(第五关之后): 场上幸存的 NPC 机械狗也立刻换上背挂机枪(玩家机器狗 ctrl 不受影响)
     if (this.wave >= DOG_GUN_WAVE) for (const o of this.bots.values()) if (o.alive && !o.ctrl && o.kind === 0 && !o.gun) { o.gun = true; o.ammo = BOT_DEF.DOG.npcAmmo; }
+    this.waveQueue = null;
     const cnt = this.waveCounts(this.wave);
-    const room = Math.max(0, this.cfg.maxBots - this.bots.size);
-    let dogs = cnt.dogs, drones = cnt.drones;
-    if (dogs + drones > room) {
-      if (room <= 0) { dogs = 0; drones = 0; }
-      else { dogs = Math.min(cnt.dogs, Math.max(0, Math.round(room * cnt.dogs / (dogs + drones)))); drones = Math.min(cnt.drones, room - dogs); if (dogs + drones < room) dogs = Math.min(cnt.dogs, room - drones); }
-    }
-    for (let i = 0; i < dogs; i++) this.spawnAI(0, true);
-    for (let i = 0; i < drones; i++) this.spawnAI(1, true);
-    let nb = 0;
-    if (this.bossesForWave(this.wave)) { this.spawnBoss(2, true); this.spawnBoss(3, true); nb = 2; }
+    const q = this.beginWaveSpawns(now, cnt);
+    const nb = this.spawnBossWave(q.phase);
     for (const h of this.humans.values()) { if (h.conn && h.conn.user) { const u = h.conn.user; if ((u.bestWave || 0) < this.wave) { u.bestWave = this.wave; this.saveSoon(); } } }
     this.nextWaveAt = now + this.waveMs;
     this.rosterDirty = true;
-    this.ev({ e: 'wave', n: this.wave, dogs, drones, bosses: nb, nw: this.nextWaveAt });
+    this.ev({ e: 'wave', n: this.wave, dogs: cnt.dogs, drones: cnt.drones, bosses: nb, nw: this.nextWaveAt });
+    this.tickWaveSpawns(now);
   }
   // 当前场上的机器全部被肃清: 发奖励 + 播报, 但波次阶段继续, 倒计时到点照常来下一波
   clearWave(now) {
@@ -902,22 +1116,12 @@ class Room {
   damageBot(bot, rawDmg, byPid, zone) {
     if (!bot || !bot.alive) return;
     const now = this.now;
-    // 被人类攻击: 通知附近队友(38m; Boss 60m)赶来支援包抄
+    // 被人类攻击: 被打的机器自己立刻记下攻击者并转入追击(不再出现"挨打还继续巡逻钻楼道"的傻狗), 同时向周围同伴发信号
     const byH = byPid ? this.humans.get(byPid) : null;
     if (byH && byH.alive) {
-      if (bot.kind >= 2) {
-        if (bot.state !== 'hunt' || bot.targetPid !== byH.pid) { bot.state = 'hunt'; bot.targetPid = byH.pid; bot.repathT = 0; bot.bsub = null; bot.patrolTgt = null; }
-        bot.lastSeen = { x: byH.x, y: byH.y, z: byH.z }; bot.lastSeenT = now; bot.alertT = now;
-      }
-      for (const o of this.bots.values()) {
-        if (o === bot || !o.alive || o.ctrl) continue;
-        const rad = o.kind >= 2 ? 60 : 38;
-        if (Math.hypot(o.x - bot.x, o.z - bot.z) > rad) continue;
-        if (o.state === 'hunt' && o.targetPid === byH.pid && now - o.lastSeenT < 1200) continue;
-        o.state = 'hunt'; o.targetPid = byH.pid; o.lastSeen = { x: byH.x, y: byH.y, z: byH.z }; o.lastSeenT = now; o.alertT = now; o.repathT = 0; if (!this.stairTransit(o)) o.route = null; o.idleUntil = 0;
-        if (o.kind === 1) o.droneGoal = null;
-        if (o.kind >= 2) { o.bsub = null; o.patrolTgt = null; }
-      }
+      this.alertBot(bot, byH, now, 15000, { force: true });
+      // 受击信号: 48m 内同伴赶来支援(Boss 60m), 更远的通过最多 2 级中继陆续聚集
+      this.alertPack(bot.x, bot.z, byH, bot.kind >= 2 ? 60 : 48, bot.bid, { relay: 0.42, maxHop: 2, hold: 15000 });
     }
     let dmg = clamp(rawDmg, 1, 110);
     if (bot.kind === 0 || bot.kind >= 2) {
@@ -1022,16 +1226,21 @@ class Room {
     const now = this.now;
     this.ev({ e: 'fx', f: 'sig', id: bot.bid, ctrl: R.pid, x: r2(bot.x), y: r2(bot.y + 1.5), z: r2(bot.z) });
     let n = 0; const RAD = 46;
-    // 找信号点附近最近的人类, 把位置告诉周围机器人
+    // 找信号点附近最近的人类, 把位置告诉周围机器人(保持 16s 追击保护期, 不会刚聚集就跟丢解散)
     let nearH = null, nd = 30;
     for (const h of this.humans.values()) if (h.alive) { const d = Math.hypot(h.x - bot.x, h.z - bot.z); if (d < nd) { nd = d; nearH = h; } }
     for (const o of this.bots.values()) {
       if (!o.alive || o.ctrl || o === bot) continue;
       const d = Math.hypot(o.x - bot.x, o.z - bot.z);
       if (d > RAD) continue;
-      o.state = 'hunt'; o.targetPid = nearH ? nearH.pid : 0;
-      o.lastSeen = nearH ? { x: nearH.x, y: nearH.y, z: nearH.z } : { x: bot.x, y: bot.y, z: bot.z };
-      o.lastSeenT = now; o.repathT = 0; if (!this.stairTransit(o)) o.route = null; o.alertT = now; o.idleUntil = 0;
+      if (nearH) this.alertBot(o, nearH, now, 16000, { force: true });
+      else {
+        o.state = 'hunt'; o.targetPid = 0; o.lastSeen = { x: bot.x, y: bot.y, z: bot.z }; o.lastSeenT = now;
+        o.repathT = 0; if (!this.stairTransit(o)) o.route = null; o.alertT = now; o.idleUntil = 0;
+        o.alertUntil = Math.max(o.alertUntil || 0, now + 16000);
+        if (o.kind === 1) o.droneGoal = null;
+        if (o.kind >= 2) { o.bsub = null; o.patrolTgt = null; o.searchTgt = null; }
+      }
       n++;
     }
     this.msg({ t: 'ev', e: 'sigack', _to: conn, n });
@@ -1061,11 +1270,15 @@ class Room {
       this.ev({ e: 'sys', msg: '管理员将人类上限设为 ' + this.cfg.maxHumans + ' 人' }); this.rosterDirty = true;
     } else if (cmd === 'setcfg') {
       const c = this.cfg;
-      c.baseDogs = num(m.baseDogs, 0, 60, c.baseDogs); c.incDogs = num(m.incDogs, 0, 20, c.incDogs);
-      c.baseDrones = num(m.baseDrones, 0, 40, c.baseDrones); c.incDrones = num(m.incDrones, 0, 10, c.incDrones);
-      c.maxBots = num(m.maxBots, 1, 120, c.maxBots);
+      // 新波次模型: 第 1 波 baseDogs 狗 + baseDrones 无人机, 之后每波总数复利 +growPct%; Boss 每 bossEvery 波固定 2 只
+      c.baseDogs = num(m.baseDogs, 0, 120, c.baseDogs);
+      c.baseDrones = num(m.baseDrones, 0, 120, c.baseDrones);
+      c.growPct = num(m.growPct, 0, 300, c.growPct);
+      c.maxBots = num(m.maxBots, 1, 1000, c.maxBots);
       c.bossEvery = num(m.bossEvery, 0, 50, c.bossEvery);
-      this.ev({ e: 'sys', msg: '管理员调整了波次配置: 狗 ' + c.baseDogs + '+' + c.incDogs + '×(波-1), 无人机 ' + c.baseDrones + '+' + c.incDrones + '×(波-1), 总上限 ' + c.maxBots + ', Boss 每 ' + (c.bossEvery > 0 ? c.bossEvery + ' 波 1 次' : '关不生成') }); this.rosterDirty = true;
+      if (m.bossHpPct !== undefined) c.bossHpPct = num(m.bossHpPct, 0, 100, c.bossHpPct);
+      if (m.spawnWindowMs !== undefined) c.spawnWindowMs = num(m.spawnWindowMs, 0, Math.max(0, this.waveMs), c.spawnWindowMs);
+      this.ev({ e: 'sys', msg: '管理员调整了波次配置: 第 1 波 狗 ' + c.baseDogs + ' + 无人机 ' + c.baseDrones + '，每波 +' + c.growPct + '%，总上限 ' + c.maxBots + '，Boss 每 ' + (c.bossEvery > 0 ? c.bossEvery + ' 波 2 只' : '关不生成') }); this.rosterDirty = true;
     } else if (cmd === 'setmusic') {
       const tr = num(m.track, 0, 5, this.cfg.musicTrack);
       if (tr !== this.cfg.musicTrack) {
@@ -1077,7 +1290,8 @@ class Room {
       this.msg({ t: 'ev', e: 'admack', _to: conn, cmd: 'setmusic', ok: 1, track: tr });
     } else if (cmd === 'addbot') {
       const kind = m.kind === 'drone' ? 1 : m.kind === 'tesla' ? 2 : m.kind === 'unitree' ? 3 : 0;
-      this.spawnAI(kind, this.phase === 'wave');
+      // 管理员手动投放同样从地图外缘进入, 且不算波次怪(不影响清场)
+      this.spawnAI(kind, false, { edge: true });
       this.rosterDirty = true;
     } else if (cmd === 'delbot') {
       const kind = m.kind === 'drone' ? 1 : m.kind === 'tesla' ? 2 : m.kind === 'unitree' ? 3 : 0; let victim = null;
@@ -1112,6 +1326,8 @@ class Room {
       if (now >= this.phaseEnd) this.startWave(now);
     } else if (this.phase === 'wave') {
       if (this.nextWaveAt && now >= this.nextWaveAt) this.spawnNextWave(now);
+      // 本波机器人在前 spawnWindowMs(默认 2 分钟)内按时间表从地图外缘逐个刷出
+      this.tickWaveSpawns(now);
     } else if (this.phase === 'gameover') {
       if (now >= this.phaseEnd) this.resetGame(now);
     }
@@ -1138,11 +1354,13 @@ class Room {
     }
     // 无人机实际位置成对分离: 防止飞行中互相穿插/堆叠(受楼外约束)
     if (hunting) this.droneSeparate();
-    // 波次清除检查
+    // 波次清除检查: 必须"本波出生队列已全部刷完"且"场上没有存活的波次机器"才算清场(队列没刷完不算)
     if (this.phase === 'wave') {
-      let waveAlive = 0, anyAlive = 0;
-      for (const b of this.bots.values()) { if (b.alive) { anyAlive++; if (b.waveBot) waveAlive++; } }
-      if (waveAlive === 0) this.clearWave(now);
+      let waveAlive = 0;
+      for (const b of this.bots.values()) { if (b.alive && b.waveBot) waveAlive++; }
+      const q = this.waveQueue && this.waveQueue.wave === this.wave ? this.waveQueue : null;
+      const pending = q ? Math.max(0, q.total - q.spawned) : 0;
+      if (waveAlive === 0 && pending === 0) this.clearWave(now);
     }
     // 人类全灭检查
     if ((this.phase === 'wave' || this.phase === 'rest') && this.humans.size > 0) {
@@ -1187,13 +1405,18 @@ class Room {
     }
     if (seen) {
       if (b.state !== 'hunt' || b.targetPid !== seen.pid) { b.state = 'hunt'; b.targetPid = seen.pid; b.repathT = 0; }
-      b.lastSeen = { x: seen.x, y: seen.y, z: seen.z }; b.lastSeenT = now;
-      // 通知周围机器人一起包抄
-      for (const o of this.bots.values()) {
-        if (o === b || !o.alive || o.ctrl) continue;
-        if (Math.hypot(o.x - b.x, o.z - b.z) > 27) continue;
-        if (o.state === 'hunt' && o.targetPid === seen.pid && now - o.lastSeenT < 1200) continue;
-        o.state = 'hunt'; o.targetPid = seen.pid; o.lastSeen = { x: seen.x, y: seen.y, z: seen.z }; o.lastSeenT = now; o.alertT = now; o.repathT = 0; if (!this.stairTransit(o)) o.route = null; o.idleUntil = 0;
+      b.lastSeen = { x: seen.x, y: seen.y, z: seen.z }; b.lastSeenT = now; b.alertT = now;
+      // 遇到人类: 给同伴发信号 —— 36m 内同伴立刻聚集过来包抄, 更远的通过最多 2 级中继陆续赶来
+      // 目击者 1.5s 节流, 同一人类全局 0.5s 节流(避免大群机器同时广播/刷屏)
+      if (now - (b.signalT || 0) > 1500) {
+        b.signalT = now;
+        const pt = this._packT || (this._packT = new Map());
+        const lastP = pt.get(seen.pid) || -1e9;
+        if (now - lastP > 500) {
+          pt.set(seen.pid, now);
+          const n = this.alertPack(b.x, b.z, seen, 36, b.bid, { relay: 0.45, maxHop: 2, hold: 16000 });
+          if (n > 0 && now - lastP > 1600) this.ev({ e: 'fx', f: 'sig', id: b.bid, x: r2(b.x), y: r2(b.y + 1.4), z: r2(b.z), n });
+        }
       }
     }
     let gx, gy, gz, urgent = false, shootHold = false, shootMode = 0; // shootMode: 0 原地扫射 / 1 沿路线靠近 / 2 太近后撤
@@ -1202,11 +1425,10 @@ class Room {
       const visible = !!(seen && (seen.pid === b.targetPid || !b.targetPid));
       if (visible) { b.targetPid = seen.pid; h = seen; }
       const ls = b.lastSeen;
-      if (!h && !ls) { b.state = 'patrol'; b.route = null; b.repathT = 0; }
-      else if (!ls) { b.state = 'patrol'; b.route = null; }
-      else if (!visible && h && now - b.lastSeenT > 5500) {
-        // 跟丢: 在最后目击点附近搜索(楼梯中途不打断)
-        b.state = 'search'; b.searchUntil = now + 9000; b.targetPid = 0; if (!this.stairTransit(b)) { b.route = null; b.repathT = 0; } b.idleUntil = 0;
+      if (!ls) { b.state = 'patrol'; b.route = null; b.repathT = 0; }
+      else if (this.lostTarget(b, h, ls, visible, now)) {
+        // 跟丢/赶到最后目击点仍没看到人: 在最后目击点附近搜索(楼梯中途不打断); 被召集来的狗搜索更久
+        b.state = 'search'; b.searchUntil = now + ((b.alertUntil || 0) > now ? 12000 : 9000); b.targetPid = 0; b.alertUntil = 0; if (!this.stairTransit(b)) { b.route = null; b.repathT = 0; } b.idleUntil = 0;
       } else {
         // 追击目标点: 看见时用真实位置, 增援包抄时在最后目击点周围取一个包抄偏移点
         // 包抄点每个"最后目击点"只算一次(不随狗的位置旋转), 且必须与目击点同楼同层/可走, 否则直接去真实目击点
@@ -1238,7 +1460,8 @@ class Room {
                 const hit = Math.random() < clamp(0.34 - dh * 0.011, 0.10, 0.30);
                 let ax = seen.x, ay = seen.y + 1.05, az = seen.z;
                 if (!hit) { ax += (Math.random() - 0.5) * 1.8; ay = seen.y + 0.5 + Math.random() * 1.1; az += (Math.random() - 0.5) * 1.8; }
-                this.ev({ e: 'fx', f: 'mg', id: b.bid, ctrl: 0, x: r2(b.x), y: r2(b.y + 1.14), z: r2(b.z), tx: r2(ax), ty: r2(ay), tz: r2(az), hit: hit ? 1 : 0, tp: hit ? seen.pid : 0 });
+                // 曳光特效走令牌桶限流(大量枪狗同时扫射时不刷爆网络/客户端), 命中伤害仍逐发结算
+                if (this.mgFxAllow(now)) this.ev({ e: 'fx', f: 'mg', id: b.bid, ctrl: 0, x: r2(b.x), y: r2(b.y + 1.14), z: r2(b.z), tx: r2(ax), ty: r2(ay), tz: r2(az), hit: hit ? 1 : 0, tp: hit ? seen.pid : 0 });
                 if (hit) this.damageHuman(seen, GD.mgDmg, { bot: b });
               }
               shootMode = dh > GD.gunKeep + 3.2 ? 1 : (dh < 3.4 ? 2 : 0);
@@ -1367,20 +1590,28 @@ class Room {
     if (seen) {
       if (b.state !== 'hunt' || b.targetPid !== seen.pid) { b.state = 'hunt'; b.targetPid = seen.pid; b.droneGoal = null; b.idleUntil = 0; b.orbit = Math.random() * TAU; }
       b.lastSeen = { x: seen.x, y: seen.y, z: seen.z }; b.lastSeenT = now; b.alertT = now;
-      // 发现人类: 立即进入追击; 通知周围 27m 内的狗/无人机一起包抄
+      // 发现人类: 立即进入追击; 给同伴发信号(36m 内聚集 + 最多 2 级中继, 1.5s 节流)
       b.droneGoal = null; b.idleUntil = 0;
-      this.alertNear(b.x, b.z, seen, 27, b.bid);
+      if (now - (b.signalT || 0) > 1500) {
+        b.signalT = now;
+        const pt = this._packT || (this._packT = new Map());
+        const lastP = pt.get(seen.pid) || -1e9;
+        if (now - lastP > 500) {
+          pt.set(seen.pid, now);
+          const n = this.alertPack(b.x, b.z, seen, 36, b.bid, { relay: 0.45, maxHop: 2, hold: 16000 });
+          if (n > 0 && now - lastP > 1600) this.ev({ e: 'fx', f: 'sig', id: b.bid, x: r2(b.x), y: r2(b.y + 0.4), z: r2(b.z), n });
+        }
+      }
     }
     if (b.state === 'hunt') {
       const h = this.humans.get(b.targetPid);
       const visible = !!(seen && (seen.pid === b.targetPid || !b.targetPid));
       if (visible) b.targetPid = seen.pid;
       const ls = b.lastSeen;
-      if (!h && !ls) { b.state = 'patrol'; b.droneGoal = null; b.idleUntil = 0; return; }
       if (!ls) { b.state = 'patrol'; b.droneGoal = null; b.idleUntil = 0; return; }
-      if (!visible && h && now - b.lastSeenT > 5500) {
-        // 跟丢: 在最后目击点附近搜索 9 秒
-        b.state = 'search'; b.searchUntil = now + 9000; b.targetPid = 0; b.droneGoal = null; b.idleUntil = 0;
+      if (this.lostTarget(b, h, ls, visible, now)) {
+        // 跟丢: 在最后目击点附近搜索(被召集来的无人机搜索更久)
+        b.state = 'search'; b.searchUntil = now + ((b.alertUntil || 0) > now ? 12000 : 9000); b.targetPid = 0; b.alertUntil = 0; b.droneGoal = null; b.idleUntil = 0;
         return;
       }
       // 盘旋在目标所在建筑外: 轨道中心取目标在楼外的最近安全点, 每架无人机朝不同角度绕圈逼近
@@ -1426,7 +1657,10 @@ class Room {
     if (!b.droneGoal) {
       if (!b.idleUntil) b.idleUntil = now + 300 + Math.random() * 700;
       if (now >= b.idleUntil) {
-        const p = this.pickStreet(18, b.x, b.z);
+        // 刚从地图外缘刷出的无人机: 第一站先往战区中心飞, 不在边缘打转
+        let p;
+        if (b.entering) { p = this.pickCenterStreet(); b.entering = false; }
+        else p = this.pickStreet(18, b.x, b.z);
         const g = this.outsidePoint(p.x, p.z, 1.2);
         b.droneGoal = { x: g[0], z: g[1] };
         b.alt = clamp(5 + Math.random() * 6, 3, 16);
@@ -1719,14 +1953,8 @@ class Room {
     // 每隔 3.5s 把人类真实位置发给 55m 内的狗 / 无人机, 让它们一起围攻
     if (now - (b.alertT2 || 0) > 3500) {
       b.alertT2 = now;
-      const hp = h.pid || b.targetPid;
-      for (const o of this.bots.values()) {
-        if (o === b || !o.alive || o.ctrl || o.kind >= 2) continue;
-        if (Math.hypot(o.x - b.x, o.z - b.z) > 55) continue;
-        if (o.state === 'hunt' && o.targetPid === hp && now - o.lastSeenT < 1500) continue;
-        o.state = 'hunt'; o.targetPid = hp; o.lastSeen = { x: h.x, y: h.y, z: h.z }; o.lastSeenT = now; o.alertT = now; o.repathT = 0; if (!this.stairTransit(o)) o.route = null; o.idleUntil = 0;
-        if (o.kind === 1) { o.droneGoal = null; o.alt = clamp(h.y + 5, 4, 18); }
-      }
+      // 把人类真实位置广播给 55m 内的机械(可再向外中继 1 级)
+      this.alertPack(b.x, b.z, h, 55, b.bid, { relay: 0.5, maxHop: 1, hold: 16000 });
     }
     // 召集: 每 ~11~14 秒在 Boss 附近放出 1 只机器狗 + 1 架无人机(非波次追加, 额外数 ≤10 且总数受 maxBots+10 保护)
     if (b.summonT <= 0) {
@@ -1748,7 +1976,7 @@ class Room {
           if (!p) continue;
           if (k === 0) { const sf = this.safeSpot(p[0], p[1], DOG_R, DOG_H, DOG_STEP, this.gDog); p = [sf[0], sf[1]]; }
           const nb = this.mkBot(k, p[0], k === 1 ? clamp(h.y + 4, 4, 12) : 0, p[1], { waveBot: false });
-          nb.state = 'hunt'; nb.targetPid = hp; nb.lastSeen = { x: h.x, y: h.y, z: h.z }; nb.lastSeenT = now; nb.alertT = now; nb.repathT = 0;
+          nb.state = 'hunt'; nb.targetPid = hp; nb.lastSeen = { x: h.x, y: h.y, z: h.z }; nb.lastSeenT = now; nb.alertT = now; nb.alertUntil = now + 16000; nb.repathT = 0;
           if (k === 1) nb.alt = clamp(h.y + 5, 4, 18);
           this.ev({ e: 'spawn', kind: k, bid: nb.bid, x: r2(nb.x), y: r2(nb.y), z: r2(nb.z) });
           n++;
@@ -1812,7 +2040,7 @@ class Room {
     if (seen) {
       if (b.state !== 'hunt' || b.targetPid !== seen.pid) { b.state = 'hunt'; b.targetPid = seen.pid; b.bsub = null; b.route = null; b.repathT = 0; b.patrolTgt = null; b.searchTgt = null; }
       b.lastSeen = { x: seen.x, y: seen.y, z: seen.z }; b.lastSeenT = now; b.alertT = now;
-      if (now - (b.alertT2 || 0) > 3000) { b.alertT2 = now; this.alertNear(b.x, b.z, seen, 36, b.bid); }
+      if (now - (b.alertT2 || 0) > 3000) { b.alertT2 = now; this.alertPack(b.x, b.z, seen, 48, b.bid, { relay: 0.45, maxHop: 2, hold: 16000 }); }
     }
     // 攻击判定: 贴身优先直接殴打(melee); 不在近身但在武器射程且看得见 → 用武器(gun)
     if (seen && b.atkT <= 0) {
@@ -1943,7 +2171,8 @@ class Room {
       if (x.alive) h.push([x.pid, r2(x.x), r2(x.y), r2(x.z), r2(x.yaw), Math.round(x.hp), Math.round(x.shield)]);
       else rsp.push([x.pid, Math.max(0, Math.round(x.respawnAt - now))]);
     }
-    for (const x of this.bots.values()) if (x.alive) b.push([x.bid, x.kind, r2(x.x), r2(x.y), r2(x.z), r2(x.yaw), Math.round(x.hp), Math.round(x.armor), x.ctrl || 0]);
+    // 帧内机器人: [bid, kind, x, y, z, yaw, hp, armor, ctrl, maxHp]  (maxHp 让客户端 Boss 血条随波次档位正确显示)
+    for (const x of this.bots.values()) if (x.alive) b.push([x.bid, x.kind, r2(x.x), r2(x.y), r2(x.z), r2(x.yaw), Math.round(x.hp), Math.round(x.armor), x.ctrl || 0, Math.round(x.maxHp || 0)]);
     return { t: 'f', now, w: this.wave, ph: this.phase, end: this.phaseEnd || 0, nw: this.nextWaveAt || 0, h, b, rsp };
   }
   roster() {

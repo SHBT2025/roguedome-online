@@ -26,7 +26,9 @@ const T = {
   prep: parseInt(process.env.PREP_MS || '12000', 10),
   wipe: parseInt(process.env.WIPE_MS || '3000', 10),
   respawn: parseInt(process.env.RESPAWN_MS || '5000', 10),
-  robotRespawn: parseInt(process.env.ROBOT_RESPAWN_MS || '3000', 10)
+  robotRespawn: parseInt(process.env.ROBOT_RESPAWN_MS || '3000', 10),
+  // 每波机器人均匀陆续刷出的时间窗(默认 120000ms = 前 2 分钟), 0 表示立刻全部刷出(仅测试/调试用)
+  spawnWindow: parseInt(process.env.SPAWN_WINDOW_MS || '120000', 10)
 };
 
 // ---------------------------------------------------------------- 数据库

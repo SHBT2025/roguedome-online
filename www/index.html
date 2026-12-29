@@ -539,7 +539,7 @@ button.rb-unit:hover{border-color:#ff7a1a;background:linear-gradient(160deg,rgba
       <button id="rb-pick-dog" class="rb-unit"><b>巡猎者</b><small>机械狗 · 背挂机枪连发 + 扑击撞碎玻璃/撞飞道具 · 需到补给点补弹 · P 切第一/第三人称</small></button>
       <button id="rb-pick-drone" class="rb-unit"><b>黄蜂</b><small>无人机 · 空中压制 · 远程射击 · 无视地形</small></button>
     </div>
-    <div class="ol-note">无需注册，点选单位直接加入机器阵营。机械狗：<b>左键</b> 背挂机枪连发（弹药 300，打光后到<span style="color:#ffd23d">楼内每层楼梯口 / 街道补给箱</span>补满，人类也能在补给点补满步枪弹药）；<b>右键 / F</b> 扑击（空中扑击可撞碎玻璃穿过去、撞飞汽油桶和货箱）；<b>P</b> 切换第一/第三人称；<b>L</b> 发信号呼叫周围机器包抄人类；被击毁后 <b>3 秒</b> 自动从另一台机器身上复活。</div>
+    <div class="ol-note">隐藏入口：玩家暂时只能选择<b>机械狗</b>或<b>无人机</b>（Boss 由战场按波次投放，玩家不可操控）。无需注册，点选单位直接加入机器阵营。机械狗：<b>左键</b> 背挂机枪连发（弹药 300，打光后到<span style="color:#ffd23d">楼内每层楼梯口 / 街道补给箱</span>补满，人类也能在补给点补满步枪弹药）；<b>右键 / F</b> 扑击（空中扑击可撞碎玻璃穿过去、撞飞汽油桶和货箱）；<b>P</b> 切换第一/第三人称；<b>L</b> 发信号呼叫周围机器包抄人类；被击毁后 <b>3 秒</b> 自动从另一台机器身上复活。</div>
     <div id="rb-err" class="ol-msg"></div>
     <div class="btns"><button data-act="robot-close">返回标题</button></div>
   </div>
@@ -564,15 +564,19 @@ button.rb-unit:hover{border-color:#ff7a1a;background:linear-gradient(160deg,rgba
   <div id="ap-stats" class="ap-stats"></div>
   <div class="ap-sec">人类人数上限</div>
   <div class="ap-row"><input id="ap-max" type="number" min="1" max="64" value="20"><button data-adm="setmax">应用上限</button></div>
-  <div class="ap-sec">每波机器数量 <span>狗 = 基础 + 每波增加 ×(波次-1) · Boss 每 N 波 1 次(每次特斯拉+宇树各 1 台, 0=不生成)</span></div>
+  <div class="ap-sec">每波机器数量 <span>第 1 波 = 狗 + 无人机 · 之后每波总数复利 +N%(默认 50%) · 前 N 毫秒内均匀从地图外缘刷出(默认 120000=2 分钟)</span></div>
   <div class="ap-grid">
-    <label>狗 · 基础<input id="ap-bd" type="number" min="0" max="60" value="4"></label>
-    <label>狗 · 每波增加<input id="ap-id" type="number" min="0" max="20" value="2"></label>
-    <label>无人机 · 基础<input id="ap-bu" type="number" min="0" max="40" value="2"></label>
-    <label>无人机 · 每波增加<input id="ap-iu" type="number" min="0" max="10" value="1"></label>
-    <label>总数上限<input id="ap-cap" type="number" min="1" max="120" value="80"></label>
-    <label>Boss 每 N 波一次<input id="ap-boss" type="number" min="0" max="50" value="5"></label>
+    <label>第 1 波 · 机器狗<input id="ap-bd" type="number" min="0" max="120" value="12"></label>
+    <label>第 1 波 · 无人机<input id="ap-bu" type="number" min="0" max="120" value="6"></label>
+    <label>每波总数增幅 %<input id="ap-grow" type="number" min="0" max="300" value="50"></label>
+    <label>机器人总数上限<input id="ap-cap" type="number" min="1" max="1000" value="400"></label>
+    <label>刷怪时间窗 毫秒<input id="ap-win" type="number" min="0" max="600000" step="1000" value="120000"></label>
     <label>休息秒数<input id="ap-rest" type="number" min="0" max="600" value="30"></label>
+  </div>
+  <div class="ap-sec">Boss 规则 <span>第 3 波起每 N 波出现 2 台(特斯拉+宇树各 1 台，数量固定 2 台，存活则原地升级、阵亡才补齐) · 每档血量 +基础 N%(默认 10%) · 0=不生成</span></div>
+  <div class="ap-grid">
+    <label>Boss 每 N 波一次<input id="ap-boss" type="number" min="0" max="50" value="3"></label>
+    <label>每档血量 +%<input id="ap-bossxp" type="number" min="0" max="100" value="10"></label>
   </div>
   <div class="ap-row wrap"><button data-adm="setcfg">应用波次配置</button><button data-adm="rest">应用休息时长</button></div>
   <div class="ap-sec">Boss 投放 <span>生命 / 攻击力为机械犬 10 倍 · 体积 2 倍 · 真实碰撞不进楼，只翻越矮楼并集结增援</span></div>
@@ -13651,11 +13655,18 @@ function olOnEv(m){
   if(e==='killhuman'){olOnKillHuman(m);return;}
   if(e==='fx'){olOnFx(m);return;}
   if(e==='boss'){
-    // Boss 出现: 特斯拉机器人 / 宇树机器人(每 5 波 1 次, 各 1 台; 管理员也可随时投放)
     const nm=m.name||olBotLabel(olBotKind(m.kind));
-    olFeed('bad','Boss 出现：'+nm+' · 生命/攻击力为机械犬 10 倍');
-    if(ON.mode==='human'||ON.mode==='robot')banner('Boss 来袭 · '+nm,'生命与攻击力 ×10 · 真实体积不进楼 · 会翻越矮楼并召集增援 · 甩不掉',3.8);
-    if(ON.mode==='human')radio('指挥部',nm+' 进入战场！它的生命和攻击力是机械犬的十倍,别在开阔地硬拼；进楼能躲开它本体,但它会召集机器狗和无人机封门。');
+    // 先同步代理血量上限(帧数据下一帧也会带 b[9], 这里保证血条即时正确)
+    if(m.maxHp){const pe=m.id?ON.proxies.get(m.id|0):null;if(pe&&pe.isBoss){pe.maxHp=m.maxHp;if(pe.hp>m.maxHp)pe.hp=m.maxHp;}}
+    if(m.up){
+      // 存活 Boss 随波次升档(第 6 波 +10%、第 9 波 +20%…): 数量不变, 只播报强化
+      olFeed('bad','Boss 强化：'+nm+' · 生命上限升至 '+(m.maxHp||1500));
+      return;
+    }
+    // Boss 出现: 特斯拉机器人 / 宇树机器人(第 3 波起每 3 波出现 2 台, 各 1 台, 数量固定; 管理员也可随时投放)
+    olFeed('bad','Boss 出现：'+nm+' · 生命上限 '+(m.maxHp||1500)+' · 攻击力为机械犬 10 倍');
+    if(ON.mode==='human'||ON.mode==='robot')banner('Boss 来袭 · '+nm,'生命上限 '+(m.maxHp||1500)+' · 真实体积不进楼 · 会翻越矮楼并召集增援 · 甩不掉',3.8);
+    if(ON.mode==='human')radio('指挥部',nm+' 进入战场！第 3 波起每 3 波会出现 2 台 Boss,数量固定,每档血量 +10%；它的攻击力是机械犬的十倍,别在开阔地硬拼；进楼能躲开它本体,但它会召集机器狗和无人机封门。');
     return;
   }
   if(e==='music'){olApplyRoomTrack(m.track);if(ON.adminMode){const el=$('ap-music');if(el&&document.activeElement!==el&&el.dataset.dirty!=='1')el.value=String(clamp(ON.roomTrack|0,0,5));}return;}
@@ -13791,20 +13802,29 @@ function olOnFx(m){
     if(typeof AU.tele==='function'&&(m.ctrl|0)!==ON.pid&&a.distanceTo(camera.position)<34)AU.tele(a,false);
   }else if(m.f==='mg'){
     // 背挂机枪曳光 + 枪口火花; 自己发射的那一发已经在本地画过, 跳过避免重复
-    if((m.ctrl|0)!==ON.pid){
+    // 卡顿优化: 其它机器的曳光全局节流到 ~33 条/秒(服务端已把 NPC 机枪特效限到 ~50 条/秒), 70m 外的曳光/火花/音效直接跳过
+    const dCamA=a.distanceTo(camera.position);
+    let draw=false;
+    if((m.ctrl|0)!==ON.pid&&dCamA<70){
+      draw=true;
+      if(ON.mgFxT&&(ON.timeNow-ON.mgFxT)<0.03)draw=false; else ON.mgFxT=ON.timeNow;
+    }
+    if(draw){
       olBeam(a,b,4.8,2.6,0.7,0.032);
       sparks(a.x,a.y,a.z,0,0,0,3,2.6,0xffd27a);
-      if(a.distanceTo(camera.position)<38&&typeof AU.mg==='function')AU.mg(a);
+      if(dCamA<38&&typeof AU.mg==='function')AU.mg(a);
     }
-    if(m.hit){
-      sparks(b.x,b.y,b.z,0,0,0,5,3.4,0xffd27a);
-      if((m.tp|0)===ON.pid&&ON.mode==='human'&&!player.dead){player.shake=Math.max(player.shake,0.14);}
-    }
-    if(typeof AU.eshot==='function'&&(m.ctrl|0)!==ON.pid&&b.distanceTo(camera.position)<30)AU.eshot(b,true);
+    if(m.hit&&dCamA<70)sparks(b.x,b.y,b.z,0,0,0,5,3.4,0xffd27a);
+    if((m.tp|0)===ON.pid&&ON.mode==='human'&&!player.dead){player.shake=Math.max(player.shake,0.14);}
+    if(draw&&typeof AU.eshot==='function'&&b.distanceTo(camera.position)<30)AU.eshot(b,true);
   }else if(m.f==='bolt'){
-    olBeam(a,b,4.2,0.6,1.8,0.06);
-    sparks(b.x,b.y,b.z,0,0,0,m.hit?8:3,3.6,0xff5d8f);
-    if(typeof AU.eshot==='function'&&(m.ctrl|0)!==ON.pid&&a.distanceTo(camera.position)<34)AU.eshot(b,true);
+    // 无人机能量弹: 90m 外不画光束/命中火花(雷达仍显示), 避免大量无人机远距离交火时粒子/光束爆量
+    const dCamB=Math.min(a.distanceTo(camera.position),b.distanceTo(camera.position));
+    if(dCamB<90){
+      olBeam(a,b,4.2,0.6,1.8,0.06);
+      sparks(b.x,b.y,b.z,0,0,0,m.hit?8:3,3.6,0xff5d8f);
+      if(typeof AU.eshot==='function'&&(m.ctrl|0)!==ON.pid&&a.distanceTo(camera.position)<34)AU.eshot(b,true);
+    }
   }else if(m.f==='sig'){
     const g=groundAt(a.x,a.z,0.3,a.y);
     try{shock(a.x,g+0.05,a.z,15,0.65,0.9);}catch(err){}
@@ -13940,7 +13960,8 @@ function olOnFrame(f){
     const bid=b[0]|0;seen.add(bid);
     const e=olEnsureProxy(b[1],bid,b[2],b[3],b[4],b[5]);
     e._tp.set(b[2],b[3],b[4]);e._tyaw=b[5];e._net=true;
-    e.hp=b[6];e.maxHp=e.kind==='drone'?60:e.isBoss?1500:150;e.armor=b[7];e.ctrl=b[8]|0;
+    // 服务端在 b[9] 给出真实 maxHp(Boss 随波次档位 1500/1650/1800…), 老帧没有时退回默认值
+    e.hp=b[6];e.maxHp=(b.length>9&&b[9]>0)?b[9]:(e.kind==='drone'?60:e.isBoss?1500:150);e.armor=b[7];e.ctrl=b[8]|0;
     if(e.kind==='strider'||e.isBoss){
       const arm=e.armor>0;
       if(e._armored!==arm){e._armored=arm;if(e.parts&&e.parts.plates)for(const p of e.parts.plates)p.visible=arm;if(e.parts&&e.parts.core)e.parts.core.visible=!arm;}
@@ -14509,6 +14530,7 @@ function olAnimWorld(dt){
     if(!e.alive)continue;
     const own=(ON.mode==='robot'&&e.bid===ON.myBid&&ON.rb);
     if(own){
+      e._lod=0;e._lodD2=0;
       const rb=ON.rb;
       e.pos.copy(rb.pos);e.yaw=rb.yaw;e.vel.copy(rb.vel);
       e.hp=rb.hp;e.armor=rb.armor;e.maxHp=rb.maxHp;
@@ -14522,9 +14544,18 @@ function olAnimWorld(dt){
       e.pos.x=lerp(e.pos.x,e._tp.x,k);e.pos.y=lerp(e.pos.y,e._tp.y,k);e.pos.z=lerp(e.pos.z,e._tp.z,k);
       e.vel.set((e.pos.x-ox)/dt,(e.pos.y-oy)/dt,(e.pos.z-oz)/dt);
       e.yaw=angLerp(e.yaw,e._tyaw,1-Math.exp(-11*dt));
-      e.mesh.visible=true;
+      // 远处 LOD(机器人叠加到几百台时大幅降低每帧 CPU): >130m 不渲染模型(雷达/名单仍显示), 70~130m 只更新位置朝向, 跳过逐部件骨骼/旋翼/发光动画
+      const ddx=e.pos.x-cp.x,ddy=e.pos.y-cp.y,ddz=e.pos.z-cp.z,d2=ddx*ddx+ddy*ddy+ddz*ddz;
+      e._lodD2=d2;e._lod=d2>16900?2:(d2>4900?1:0);
+      e.mesh.visible=e._lod<2;
     }
     e.mesh.position.copy(e.pos);
+    if(e._lod===2){if(e.bar)e.bar.visible=false;continue;}
+    if(e._lod===1){
+      e.mesh.rotation.set(0,e.yaw,0);
+      if(e.bar)e.bar.visible=false;
+      continue;
+    }
     if(e.kind==='drone'){
       const fw=e.vel.x*Math.sin(e.yaw)+e.vel.z*Math.cos(e.yaw),lw=e.vel.x*Math.cos(e.yaw)-e.vel.z*Math.sin(e.yaw);
       e.mesh.rotation.set(clamp(fw*0.025,-0.3,0.3),e.yaw,clamp(-lw*0.03,-0.35,0.35));
@@ -14861,8 +14892,10 @@ function olUpdateAdminPanel(force){
     '<span>机器玩家 <b>'+ar+' / '+m.robots.length+'</b></span><span>在线连接 <b>'+(m.online||0)+'</b></span>';
   // 管理员正在编辑(聚焦或已输入/已选择但未点应用)的字段不被自动刷新覆盖
   const setVal=(id,v)=>{const el=$(id);if(el&&document.activeElement!==el&&el.dataset.dirty!=='1'&&el.value!==String(v))el.value=v;};
-  setVal('ap-max',m.maxH);setVal('ap-bd',m.cfg.baseDogs);setVal('ap-id',m.cfg.incDogs);setVal('ap-bu',m.cfg.baseDrones);setVal('ap-iu',m.cfg.incDrones);setVal('ap-cap',m.cfg.maxBots);
-  setVal('ap-boss',m.cfg.bossEvery!==undefined?m.cfg.bossEvery:5);
+  setVal('ap-max',m.maxH);setVal('ap-bd',m.cfg.baseDogs);setVal('ap-bu',m.cfg.baseDrones);setVal('ap-grow',m.cfg.growPct);setVal('ap-cap',m.cfg.maxBots);
+  setVal('ap-win',m.cfg.spawnWindowMs!==undefined?m.cfg.spawnWindowMs:120000);
+  setVal('ap-boss',m.cfg.bossEvery!==undefined?m.cfg.bossEvery:3);
+  setVal('ap-bossxp',m.cfg.bossHpPct!==undefined?m.cfg.bossHpPct:10);
   // 房间音乐下拉用最新的权威值 ON.roomTrack(由 ev music / admack 立即更新), 避免旧 roster 的 cfg.musicTrack 把下拉顶回旧值
   setVal('ap-music',(ON.roomTrack!==null&&ON.roomTrack!==undefined)?ON.roomTrack:(m.cfg.musicTrack!==undefined?m.cfg.musicTrack:0));
   setVal('ap-rest',ON.restSec);
@@ -14888,8 +14921,8 @@ function olAdminCmd(cmd){
     olSendAdmin({cmd:'setmax',v});olAdminMsg('已发送：人类人数上限 → '+clamp(v,1,64));
   }else if(cmd==='setcfg'){
     const g=id=>{const el=$(id);const v=parseInt(el?el.value:'',10);return isFinite(v)?v:0;};
-    for(const id of ['ap-bd','ap-id','ap-bu','ap-iu','ap-cap','ap-boss']){const el=$(id);if(el)delete el.dataset.dirty;}
-    olSendAdmin({cmd:'setcfg',baseDogs:g('ap-bd'),incDogs:g('ap-id'),baseDrones:g('ap-bu'),incDrones:g('ap-iu'),maxBots:g('ap-cap'),bossEvery:g('ap-boss')});
+    for(const id of ['ap-bd','ap-bu','ap-grow','ap-cap','ap-boss','ap-bossxp','ap-win']){const el=$(id);if(el)delete el.dataset.dirty;}
+    olSendAdmin({cmd:'setcfg',baseDogs:g('ap-bd'),baseDrones:g('ap-bu'),growPct:g('ap-grow'),maxBots:g('ap-cap'),bossEvery:g('ap-boss'),bossHpPct:g('ap-bossxp'),spawnWindowMs:g('ap-win')});
     olAdminMsg('已发送：波次配置与 Boss 规则');
   }else if(cmd==='rest'){
     const el=$('ap-rest');
