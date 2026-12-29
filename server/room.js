@@ -14,8 +14,17 @@ const clamp = (v, a, b) => v < a ? a : (v > b ? b : v);
 const r2 = v => Math.round(v * 100) / 100;
 const r3 = v => Math.round(v * 1000) / 1000;
 
-const CFG_DEF = { maxHumans: 20, baseDogs: 4, incDogs: 2, baseDrones: 2, incDrones: 1, maxBots: 80 };
-const BOT_DEF = { DOG: { hp: 150, armor: 60, speedPatrol: 2.6, speedHunt: 5.4, lungeDmg: 38, mgDmg: 5, mgMax: 300 }, DRONE: { hp: 60, armor: 0, speedPatrol: 4.0, speedHunt: 9.5, boltDmg: 7 } };
+const CFG_DEF = { maxHumans: 20, baseDogs: 4, incDogs: 2, baseDrones: 2, incDrones: 1, maxBots: 80, bossEvery: 5, musicTrack: 0 };
+// Boss(特斯拉=kind2 / 宇树=kind3): 血量与攻击力都是机器狗的 10 倍; 速度极快; 体积是人的两倍(半径 0.85 高 3.2)
+const BOT_DEF = {
+  DOG: { hp: 150, armor: 60, speedPatrol: 2.6, speedHunt: 5.4, lungeDmg: 38, mgDmg: 5, mgMax: 300 },
+  DRONE: { hp: 60, armor: 0, speedPatrol: 4.0, speedHunt: 9.5, boltDmg: 7 },
+  TESLA: { hp: 1500, armor: 600, speedPatrol: 3.8, speedHunt: 10.4, atkDmg: 380, lungeDmg: 380, range: 9.5, radius: 0.85, height: 3.2 },
+  UNITREE: { hp: 1500, armor: 600, speedPatrol: 4.0, speedHunt: 10.8, atkDmg: 380, lungeDmg: 380, range: 4.6, radius: 0.85, height: 3.2 }
+};
+const BOSS_KINDS = [2, 3];
+const BOSS_NAME = { 2: '特斯拉机器人', 3: '宇树机器人' };
+const TRACK_NAMES = ['经典 · 霓虹脉冲', '未来 · 赛博合成波', '朋克 · 街头暴走', '沙土末日 · 荒原回响', '激昂 · 破阵燃战', '暗潮工业 · 钢铁深渊'];
 // 街道固定弹药补给点(与单机 PICKUP_DEF 的弹药箱位置一致)
 const STREET_STATIONS = [[3.5, 0, 48], [-12, 0, -12], [41, 0, -28], [-26, 0, 46], [32.5, 0, 24]];
 
@@ -28,13 +37,52 @@ class Room {
     this.cfg = Object.assign({}, CFG_DEF);
     this.B = map.buildings;
     this.spawns = map.spawns;
-    // 导航网格
+    // 所有建筑占地 [x0,x1,z0,z1,h]: 无人机永远不进建筑, 街道出生点/巡逻点也只取楼外
+    this.blds = Array.isArray(map.blds) ? map.blds.slice() : [];
+    if (!this.blds.length) for (const b of this.B) this.blds.push([b.rect[0], b.rect[1], b.rect[2], b.rect[3], b.H]);
+    // 导航网格(1m 精度; 3m 窄巷可通行)
     const nav = map.nav; this.navN = nav.n; this.navOx = nav.ox; this.navOz = nav.oz; this.navCs = nav.cs;
     const bin = Buffer.from(nav.g, 'base64').toString('latin1');
-    this.g = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) this.g[i] = bin.charCodeAt(i) === 49 ? 1 : 0;
+    this.g = new Uint8Array(nav.n * nav.n);
+    for (let i = 0; i < bin.length && i < this.g.length; i++) this.g[i] = bin.charCodeAt(i) === 49 ? 1 : 0;
+    // 空域网格: 只标记建筑占地(含可进入大楼室内)膨胀 0.9m 为禁飞, 不含地面小障碍 —— 无人机在建筑外高空飞行/绕楼
+    this.gAir = new Uint8Array(this.navN * this.navN);
+    {
+      const n = this.navN, cs = this.navCs;
+      for (const b of this.blds) {
+        const ix0 = Math.max(0, Math.floor((b[0] - 0.9 - this.navOx) / cs)), ix1 = Math.min(n - 1, Math.floor((b[1] + 0.9 - this.navOx) / cs));
+        const iz0 = Math.max(0, Math.floor((b[2] - 0.9 - this.navOz) / cs)), iz1 = Math.min(n - 1, Math.floor((b[3] + 0.9 - this.navOz) / cs));
+        for (let iz = iz0; iz <= iz1; iz++) for (let ix = ix0; ix <= ix1; ix++) this.gAir[iz * n + ix] = 1;
+      }
+    }
+    // 街道格:只保留建筑占地外的自由格(不把可进入大楼室内当成街道)
     this.streetCells = [];
-    for (let iz = 0; iz < this.navN; iz++) for (let ix = 0; ix < this.navN; ix++) if (!this.g[iz * this.navN + ix]) this.streetCells.push([nav.ox + (ix + 0.5) * nav.cs, nav.oz + (iz + 0.5) * nav.cs]);
-    // 碰撞盒空间哈希(用于视野 LOS)
+    for (let iz = 0; iz < this.navN; iz++) for (let ix = 0; ix < this.navN; ix++) {
+      if (this.g[iz * this.navN + ix]) continue;
+      const x = nav.ox + (ix + 0.5) * nav.cs, z = nav.oz + (iz + 0.5) * nav.cs;
+      if (this.insideBld(x, z, 1.2)) continue;
+      this.streetCells.push([x, z]);
+    }
+    // 导航连通分量(8 邻域, 与 astar 规则一致): 用于把落在封闭死角的街道目标吸附到 Boss 能走到的最近自由格
+    this.comp = new Int16Array(this.navN * this.navN);
+    {
+      const n = this.navN, g = this.g, comp = this.comp; let cid = 0; const q = [];
+      for (let s = 0; s < g.length; s++) {
+        if (g[s] || comp[s]) continue;
+        cid++; comp[s] = cid; q.length = 0; q.push(s);
+        for (let qi = 0; qi < q.length; qi++) {
+          const c = q[qi], cx = c % n, cz = (c / n) | 0;
+          for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
+            if (!dx && !dz) continue; const x = cx + dx, z = cz + dz; if (x < 0 || z < 0 || x >= n || z >= n) continue;
+            const ni = z * n + x; if (g[ni] || comp[ni]) continue;
+            if (dx && dz && (g[cz * n + x] || g[z * n + cx])) continue;
+            comp[ni] = cid; q.push(ni);
+          }
+        }
+      }
+      this.compN = cid;
+    }
+    // 碰撞盒空间哈希(用于视野 LOS / Boss 碰撞)
     this.cols = map.cols;
     this.hs = 8; this.hn = 40; this.hox = -160; this.hoz = -160;
     this.hash = new Array(this.hn * this.hn); for (let i = 0; i < this.hash.length; i++) this.hash[i] = [];
@@ -79,6 +127,60 @@ class Room {
 
   // ============================ 工具: 位置 / 楼宇 ============================
   floorY(bi, k) { const b = this.B[bi]; return b.Y0 + k * b.FH; }
+  // 点是否落在任意建筑占地内(m 为外扩边距)
+  insideBld(x, z, m) {
+    m = m || 0; const bs = this.blds;
+    for (let i = 0; i < bs.length; i++) { const b = bs[i]; if (x > b[0] - m && x < b[1] + m && z > b[2] - m && z < b[3] + m) return true; }
+    return false;
+  }
+  // 把一个点推出所有建筑占地(带边距 m), 返回最近的楼外安全点(O(建筑数), 供无人机/轰炸绕行高频调用)
+  outsidePoint(x, z, m) {
+    m = m === undefined ? 1.2 : m;
+    let px = x, pz = z;
+    for (let iter = 0; iter < 6; iter++) {
+      let moved = false;
+      for (let i = 0; i < this.blds.length; i++) {
+        const b = this.blds[i];
+        const x0 = b[0] - m, x1 = b[1] + m, z0 = b[2] - m, z1 = b[3] + m;
+        if (px > x0 && px < x1 && pz > z0 && pz < z1) {
+          const dl = px - x0, dr = x1 - px, dt = pz - z0, db = z1 - pz, mn = Math.min(dl, dr, dt, db);
+          if (mn === dl) px = x0; else if (mn === dr) px = x1; else if (mn === dt) pz = z0; else pz = z1;
+          moved = true;
+        }
+      }
+      if (!moved) break;
+    }
+    return [px, pz];
+  }
+  // 空域直线通行检查(只避开建筑占地, 含余量 m)
+  airClear(x0, z0, x1, z1, m) {
+    const dx = x1 - x0, dz = z1 - z0, d = Math.hypot(dx, dz), n = Math.max(1, Math.ceil(d / 1.1));
+    for (let i = 0; i <= n; i++) {
+      const t = i / n, px = x0 + dx * t, pz = z0 + dz * t;
+      if (this.insideBld(px, pz, m)) return false;
+    }
+    return true;
+  }
+  // 每栋可进入大楼的电梯井坐标: {x,z} 井心, {dx,dz} 电梯门前大堂点, {ex,ez} 门洞门槛点
+  liftInfo(b) {
+    if (b.lift) return b.lift;
+    const x0 = b.rect[0], x1 = b.rect[1], z0 = b.rect[2], z1 = b.rect[3], W = b.W, D = b.D, side = b.side;
+    const P = (u, v) => side === 's' ? [x0 + u, z0 + v] : side === 'n' ? [x1 - u, z1 - v] : side === 'e' ? [x0 + v, z1 - u] : [x1 - v, z0 + u];
+    const c = P(W / 2 + 1.2, D / 2 + 1.05), d = P(W / 2 + 1.2, D / 2 + 3.15), th = P(W / 2 + 1.2, D / 2 + 2.35);
+    b.lift = { x: c[0], z: c[1], dx: d[0], dz: d[1], ex: th[0], ez: th[1] };
+    return b.lift;
+  }
+  // 通知周围机械(狗/无人机)一起包抄
+  alertNear(bx, bz, h, rad, exceptBid) {
+    const now = this.now;
+    for (const o of this.bots.values()) {
+      if (o.bid === exceptBid || !o.alive || o.ctrl || o.kind >= 2) continue;
+      if (Math.hypot(o.x - bx, o.z - bz) > rad) continue;
+      if (o.state === 'hunt' && o.targetPid === h.pid && now - o.lastSeenT < 1200) continue;
+      o.state = 'hunt'; o.targetPid = h.pid; o.lastSeen = { x: h.x, y: h.y, z: h.z }; o.lastSeenT = now; o.alertT = now; o.repathT = 0; o.route = null; o.idleUntil = 0;
+      if (o.kind === 1) { o.droneGoal = null; o.routeDest = null; }
+    }
+  }
   locate(x, y, z) {
     for (let i = 0; i < this.B.length; i++) {
       const b = this.B[i];
@@ -122,24 +224,26 @@ class Room {
   }
   // ============================ 工具: 街道 A* ============================
   cellIdx(x, z) { return clamp(Math.floor((z - this.navOz) / this.navCs), 0, this.navN - 1) * this.navN + clamp(Math.floor((x - this.navOx) / this.navCs), 0, this.navN - 1); }
-  nearestFree(ix, iz) {
-    const n = this.navN;
-    if (!this.g[iz * n + ix]) return iz * n + ix;
-    for (let r = 1; r < 8; r++) for (let dz = -r; dz <= r; dz++) for (let dx = -r; dx <= r; dx++) {
+  nearestFree(ix, iz, grid) {
+    const n = this.navN, g = grid || this.g;
+    if (!g[iz * n + ix]) return iz * n + ix;
+    for (let r = 1; r < 14; r++) for (let dz = -r; dz <= r; dz++) for (let dx = -r; dx <= r; dx++) {
       if (Math.max(Math.abs(dx), Math.abs(dz)) !== r) continue;
-      const x = ix + dx, z = iz + dz; if (x < 0 || z < 0 || x >= n || z >= n) continue; if (!this.g[z * n + x]) return z * n + x;
+      const x = ix + dx, z = iz + dz; if (x < 0 || z < 0 || x >= n || z >= n) continue; if (!g[z * n + x]) return z * n + x;
     }
     return -1;
   }
-  gridClear(x0, z0, x1, z1) {
+  gridClear(x0, z0, x1, z1, grid) {
+    const g = grid || this.g;
     const d = Math.hypot(x1 - x0, z1 - z0), n = Math.ceil(d / 0.9);
-    for (let i = 1; i < n; i++) { const t = i / n; if (this.g[this.cellIdx(x0 + (x1 - x0) * t, z0 + (z1 - z0) * t)]) return false; }
+    for (let i = 1; i < n; i++) { const t = i / n; if (g[this.cellIdx(x0 + (x1 - x0) * t, z0 + (z1 - z0) * t)]) return false; }
     return true;
   }
-  astar(sx, sz, tx, tz) {
+  astar(sx, sz, tx, tz, grid) {
+    const g = grid || this.g;
     const n = this.navN, cs = this.navCs;
-    const s = this.nearestFree(this.cellIdx(sx, sz) % n, Math.floor(this.cellIdx(sx, sz) / n));
-    const t = this.nearestFree(this.cellIdx(tx, tz) % n, Math.floor(this.cellIdx(tx, tz) / n));
+    const s = this.nearestFree(this.cellIdx(sx, sz) % n, Math.floor(this.cellIdx(sx, sz) / n), g);
+    const t = this.nearestFree(this.cellIdx(tx, tz) % n, Math.floor(this.cellIdx(tx, tz) / n), g);
     if (s < 0 || t < 0) return [[tx, tz]];
     if (s === t) return [[tx, tz]];
     const gS = this._gS, fS = this._fS, from = this._from, st = this._st, heap = this._heap;
@@ -149,27 +253,27 @@ class Room {
     const pop = () => { const h = heap, top = h[0], last = h.pop(); if (h.length) { h[0] = last; let k = 0; for (; ;) { const l = k * 2 + 1, r = l + 1; let m = k; if (l < h.length && fS[h[l]] < fS[h[m]]) m = l; if (r < h.length && fS[h[r]] < fS[h[m]]) m = r; if (m === k) break; const q = h[m]; h[m] = h[k]; h[k] = q; k = m; } } return top; };
     gS[s] = 0; fS[s] = 0; from[s] = -1; push(s);
     let found = false, it = 0;
-    while (heap.length && it++ < 24000) {
+    while (heap.length && it++ < 70000) {
       const c = pop(); if (st[c]) continue; st[c] = 1; if (c === t) { found = true; break; }
       const cx = c % n, cz = (c / n) | 0;
       for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
         if (!dx && !dz) continue; const x = cx + dx, z = cz + dz; if (x < 0 || z < 0 || x >= n || z >= n) continue;
-        const ni = z * n + x; if (this.g[ni] || st[ni]) continue;
-        if (dx && dz && (this.g[cz * n + x] || this.g[z * n + cx])) continue;
+        const ni = z * n + x; if (g[ni] || st[ni]) continue;
+        if (dx && dz && (g[cz * n + x] || g[z * n + cx])) continue;
         const ng = gS[c] + (dx && dz ? 1.4142 : 1);
         if (ng < gS[ni]) { gS[ni] = ng; from[ni] = c; const ax = Math.abs(x - tix), az = Math.abs(z - tiz); fS[ni] = ng + ax + az - 0.5858 * Math.min(ax, az); push(ni); }
       }
     }
     if (!found) return [[tx, tz]];
     const cells = []; let c = t, guard = 0;
-    while (c >= 0 && guard++ < 6000) { cells.push([this.navOx + (c % n + 0.5) * cs, this.navOz + (((c / n) | 0) + 0.5) * cs]); c = from[c]; }
+    while (c >= 0 && guard++ < 12000) { cells.push([this.navOx + (c % n + 0.5) * cs, this.navOz + (((c / n) | 0) + 0.5) * cs]); c = from[c]; }
     cells.reverse();
     cells.push([tx, tz]);
     // 视线拉直
     const out = []; let i = 0;
     while (i < cells.length - 1) {
       let j = Math.min(cells.length - 1, i + 30);
-      while (j > i + 1 && !this.gridClear(cells[i][0], cells[i][1], cells[j][0], cells[j][1])) j--;
+      while (j > i + 1 && !this.gridClear(cells[i][0], cells[i][1], cells[j][0], cells[j][1], g)) j--;
       out.push(cells[j]); i = j;
     }
     if (!out.length) out.push([tx, tz]);
@@ -267,6 +371,7 @@ class Room {
   }
   pickStreet(minDist, fromX, fromZ) {
     const cells = this.streetCells; let pick = null;
+    if (!cells.length) return { x: 0, z: 0 };
     for (let i = 0; i < 24; i++) {
       const c = cells[(Math.random() * cells.length) | 0];
       const x = c[0] + (Math.random() - 0.5) * 1.2, z = c[1] + (Math.random() - 0.5) * 1.2;
@@ -368,25 +473,43 @@ class Room {
   // ============================ 机器人 ============================
   mkBot(kind, x, y, z, opt) {
     opt = opt || {};
-    const dog = kind === 0, D = dog ? BOT_DEF.DOG : BOT_DEF.DRONE;
+    const D = kind === 0 ? BOT_DEF.DOG : kind === 1 ? BOT_DEF.DRONE : kind === 2 ? BOT_DEF.TESLA : BOT_DEF.UNITREE;
+    const boss = kind >= 2;
     const b = {
       bid: this.nextBid++, kind, ctrl: opt.ctrl || 0, waveBot: !!opt.waveBot,
       x, y, z, yaw: Math.random() * TAU, hp: D.hp, maxHp: D.hp, armor: D.armor, alive: true,
       state: 'patrol', targetPid: 0, lastSeen: null, lastSeenT: 0, alertT: 0,
       route: null, pi: 0, routeDest: null, repathT: 0, idleAt: 0, idleUntil: 0, searchUntil: 0,
       fireT: 0.8 + Math.random() * 1.6, lungeCD: 0.6 + Math.random(), lungeT: 0, lungeTarget: 0, lungeTo: null,
-      alt: dog ? 0 : 5 + Math.random() * 2.5, flank: (this.nextBid % 2) ? 1 : -1, seed: Math.random() * 100,
-      stuckT: 0, lastX: x, lastZ: z, lastPosT: this.now || Date.now()
+      alt: kind === 1 ? 5 + Math.random() * 2.5 : 0, flank: (this.nextBid % 2) ? 1 : -1, seed: Math.random() * 100,
+      stuckT: 0, lastX: x, lastZ: z, lastPosT: this.now || Date.now(),
+      orbit: Math.random() * TAU, orbitDir: Math.random() < 0.5 ? -1 : 1, droneGoal: null
     };
+    if (boss) {
+      b.atkT = 0.8 + Math.random() * 0.8; b.atkWind = 0; b.atkPid = 0;
+      b.jumpT = 0; b.jumpDur = 0; b.jumpA = null; b.jumpB = null; b.jumpCd = 2.5; b.jumpArc = 3.0;
+      b.liftT = 0; b.liftDur = 0; b.liftFrom = 0; b.liftTo = 0; b.liftX = x; b.liftZ = z; b.liftBi = -1; b.liftCd = 0;
+      b.summonT = 2.5; b.alertT2 = 0; b.siegeA = Math.random() * TAU; b.bsub = null; b.patrolTgt = null; b.searchTgt = null;
+    }
     this.bots.set(b.bid, b);
     return b;
   }
   spawnAI(kind, waveBot) {
+    if (kind >= 2) return this.spawnBoss(kind, waveBot);
     const p = this.pickStreet(24);
-    const b = this.mkBot(kind, p.x, kind === 0 ? 0 : 5 + Math.random() * 2.5, p.z, { waveBot });
+    const b = this.mkBot(kind, p.x, kind === 1 ? 5 + Math.random() * 2.5 : 0, p.z, { waveBot });
     this.ev({ e: 'spawn', kind, bid: b.bid, x: r2(b.x), y: r2(b.y), z: r2(b.z) });
     return b;
   }
+  // Boss(特斯拉=2 / 宇树=3): 出生在楼外街道
+  spawnBoss(kind, waveBot) {
+    const p = this.pickStreet(30);
+    const b = this.mkBot(kind, p.x, 0, p.z, { waveBot: !!waveBot });
+    this.ev({ e: 'spawn', kind, bid: b.bid, x: r2(b.x), y: 0, z: r2(b.z) });
+    this.ev({ e: 'boss', id: b.bid, kind, name: BOSS_NAME[kind], x: r2(b.x), y: 0, z: r2(b.z) });
+    return b;
+  }
+  bossesForWave(w) { const n = this.cfg.bossEvery | 0; return n > 0 && w > 0 && w % n === 0; }
   spawnRobotPlayerBot(R, now) {
     const p = this.pickStreet(26);
     const kind = R.kind === 'drone' ? 1 : 0;
@@ -415,10 +538,12 @@ class Room {
     this.setPhase('wave', 0);
     for (let i = 0; i < cnt.dogs; i++) this.spawnAI(0, true);
     for (let i = 0; i < cnt.drones; i++) this.spawnAI(1, true);
+    let nb = 0;
+    if (this.bossesForWave(this.wave)) { this.spawnBoss(2, true); this.spawnBoss(3, true); nb = 2; }
     for (const h of this.humans.values()) { if (h.conn && h.conn.user) { const u = h.conn.user; if ((u.bestWave || 0) < this.wave) { u.bestWave = this.wave; this.saveSoon(); } } }
     this.nextWaveAt = now + this.waveMs; this.lastClearWave = 0;
     this.rosterDirty = true;
-    this.ev({ e: 'wave', n: this.wave, dogs: cnt.dogs, drones: cnt.drones, nw: this.nextWaveAt });
+    this.ev({ e: 'wave', n: this.wave, dogs: cnt.dogs, drones: cnt.drones, bosses: nb, nw: this.nextWaveAt });
   }
   // 倒计时到点: 无论场上还有没有旧机器, 新一波继续压上(总数不超过 maxBots)
   spawnNextWave(now) {
@@ -433,10 +558,12 @@ class Room {
     }
     for (let i = 0; i < dogs; i++) this.spawnAI(0, true);
     for (let i = 0; i < drones; i++) this.spawnAI(1, true);
+    let nb = 0;
+    if (this.bossesForWave(this.wave)) { this.spawnBoss(2, true); this.spawnBoss(3, true); nb = 2; }
     for (const h of this.humans.values()) { if (h.conn && h.conn.user) { const u = h.conn.user; if ((u.bestWave || 0) < this.wave) { u.bestWave = this.wave; this.saveSoon(); } } }
     this.nextWaveAt = now + this.waveMs;
     this.rosterDirty = true;
-    this.ev({ e: 'wave', n: this.wave, dogs, drones, nw: this.nextWaveAt });
+    this.ev({ e: 'wave', n: this.wave, dogs, drones, bosses: nb, nw: this.nextWaveAt });
   }
   // 当前场上的机器全部被肃清: 发奖励 + 播报, 但波次阶段继续, 倒计时到点照常来下一波
   clearWave(now) {
@@ -479,7 +606,7 @@ class Room {
     if (h.hp <= 0) {
       h.hp = 0; h.alive = false; h.deaths++; h.respawnAt = now + this.timing.respawn;
       let by = 0, kind = '';
-      if (src && src.bot) { kind = src.bot.kind === 0 ? 'dog' : 'drone'; if (src.bot.ctrl) { by = src.bot.ctrl; const R = this.robots.get(by); if (R) { R.kills++; R.score += 100; if (R.conn && R.conn.user) { R.conn.user.kills = (R.conn.user.kills || 0) + 1; R.conn.user.score = (R.conn.user.score || 0) + 100; this.saveSoon(); } } } }
+      if (src && src.bot) { const bk = src.bot.kind; kind = bk === 0 ? 'dog' : bk === 1 ? 'drone' : bk === 2 ? 'tesla' : 'unitree'; if (src.bot.ctrl) { by = src.bot.ctrl; const R = this.robots.get(by); if (R) { R.kills++; R.score += 100; if (R.conn && R.conn.user) { R.conn.user.kills = (R.conn.user.kills || 0) + 1; R.conn.user.score = (R.conn.user.score || 0) + 100; this.saveSoon(); } } } }
       if (h.conn && h.conn.user) { h.conn.user.deaths = (h.conn.user.deaths || 0) + 1; this.saveSoon(); }
       this.ev({ e: 'killhuman', pid: h.pid, by, kind, x: r2(h.x), y: r2(h.y), z: r2(h.z) });
       this.rosterDirty = true;
@@ -488,18 +615,25 @@ class Room {
   damageBot(bot, rawDmg, byPid, zone) {
     if (!bot || !bot.alive) return;
     const now = this.now;
-    // 被人类攻击: 通知附近队友(38m)赶来支援包抄
+    // 被人类攻击: 通知附近队友(38m; Boss 60m)赶来支援包抄
     const byH = byPid ? this.humans.get(byPid) : null;
     if (byH && byH.alive) {
+      if (bot.kind >= 2) {
+        if (bot.state !== 'hunt' || bot.targetPid !== byH.pid) { bot.state = 'hunt'; bot.targetPid = byH.pid; bot.repathT = 0; bot.bsub = null; bot.patrolTgt = null; }
+        bot.lastSeen = { x: byH.x, y: byH.y, z: byH.z }; bot.lastSeenT = now; bot.alertT = now;
+      }
       for (const o of this.bots.values()) {
         if (o === bot || !o.alive || o.ctrl) continue;
-        if (Math.hypot(o.x - bot.x, o.z - bot.z) > 38) continue;
+        const rad = o.kind >= 2 ? 60 : 38;
+        if (Math.hypot(o.x - bot.x, o.z - bot.z) > rad) continue;
         if (o.state === 'hunt' && o.targetPid === byH.pid && now - o.lastSeenT < 1200) continue;
         o.state = 'hunt'; o.targetPid = byH.pid; o.lastSeen = { x: byH.x, y: byH.y, z: byH.z }; o.lastSeenT = now; o.alertT = now; o.repathT = 0; o.route = null; o.idleUntil = 0;
+        if (o.kind === 1) o.droneGoal = null;
+        if (o.kind >= 2) { o.bsub = null; o.patrolTgt = null; }
       }
     }
     let dmg = clamp(rawDmg, 1, 110);
-    if (bot.kind === 0) {
+    if (bot.kind === 0 || bot.kind >= 2) {
       if (bot.armor > 0) {
         bot.armor -= dmg; dmg *= 0.55;
         if (bot.armor <= 0) { bot.armor = 0; }
@@ -509,14 +643,15 @@ class Room {
     bot.hp -= dmg;
     if (bot.hp <= 0) {
       bot.hp = 0; bot.alive = false; bot.deadAt = this.now;
-      const ctrl = bot.ctrl;
+      const ctrl = bot.ctrl, pts = bot.kind >= 2 ? 1000 : 100;
       this.bots.delete(bot.bid);
       if (ctrl) {
         const R = this.robots.get(ctrl);
         if (R) { R.alive = false; R.botId = 0; R.respawnAt = this.now + this.timing.robotRespawn; R.deaths++; this.rosterDirty = true; }
       }
       const H = byPid ? this.humans.get(byPid) : null;
-      if (H) { H.kills++; H.score += 100; if (H.conn && H.conn.user) { H.conn.user.kills = (H.conn.user.kills || 0) + 1; H.conn.user.score = (H.conn.user.score || 0) + 100; this.saveSoon(); } }
+      if (bot.kind >= 2) this.ev({ e: 'sys', msg: BOSS_NAME[bot.kind] + ' 被击毁' + (H ? '（' + H.name + '）' : '') });
+      if (H) { H.kills++; H.score += pts; if (H.conn && H.conn.user) { H.conn.user.kills = (H.conn.user.kills || 0) + 1; H.conn.user.score = (H.conn.user.score || 0) + pts; this.saveSoon(); } }
       this.ev({ e: 'killbot', id: bot.bid, by: byPid || 0, kind: bot.kind, ctrl, x: r2(bot.x), y: r2(bot.y), z: r2(bot.z) });
       this.rosterDirty = true;
     }
@@ -642,13 +777,23 @@ class Room {
       c.baseDogs = num(m.baseDogs, 0, 60, c.baseDogs); c.incDogs = num(m.incDogs, 0, 20, c.incDogs);
       c.baseDrones = num(m.baseDrones, 0, 40, c.baseDrones); c.incDrones = num(m.incDrones, 0, 10, c.incDrones);
       c.maxBots = num(m.maxBots, 1, 120, c.maxBots);
-      this.ev({ e: 'sys', msg: '管理员调整了波次配置: 狗 ' + c.baseDogs + '+' + c.incDogs + '×(波-1), 无人机 ' + c.baseDrones + '+' + c.incDrones + '×(波-1), 总上限 ' + c.maxBots }); this.rosterDirty = true;
+      c.bossEvery = num(m.bossEvery, 0, 50, c.bossEvery);
+      this.ev({ e: 'sys', msg: '管理员调整了波次配置: 狗 ' + c.baseDogs + '+' + c.incDogs + '×(波-1), 无人机 ' + c.baseDrones + '+' + c.incDrones + '×(波-1), 总上限 ' + c.maxBots + ', Boss 每 ' + (c.bossEvery > 0 ? c.bossEvery + ' 波 1 次' : '关不生成') }); this.rosterDirty = true;
+    } else if (cmd === 'setmusic') {
+      const tr = num(m.track, 0, 5, this.cfg.musicTrack);
+      if (tr !== this.cfg.musicTrack) {
+        this.cfg.musicTrack = tr;
+        this.ev({ e: 'sys', msg: '管理员切换了房间背景音乐：' + TRACK_NAMES[tr] });
+        this.ev({ e: 'music', track: tr });
+        this.rosterDirty = true;
+      }
+      this.msg({ t: 'ev', e: 'admack', _to: conn, cmd: 'setmusic', ok: 1, track: tr });
     } else if (cmd === 'addbot') {
-      const kind = m.kind === 'drone' ? 1 : 0;
+      const kind = m.kind === 'drone' ? 1 : m.kind === 'tesla' ? 2 : m.kind === 'unitree' ? 3 : 0;
       this.spawnAI(kind, this.phase === 'wave');
       this.rosterDirty = true;
     } else if (cmd === 'delbot') {
-      const kind = m.kind === 'drone' ? 1 : 0; let victim = null;
+      const kind = m.kind === 'drone' ? 1 : m.kind === 'tesla' ? 2 : m.kind === 'unitree' ? 3 : 0; let victim = null;
       for (const b of this.bots.values()) { if (!b.alive || b.ctrl || b.kind !== kind) continue; if (!victim || b.waveBot) victim = b; }
       if (victim) { victim.alive = false; this.bots.delete(victim.bid); this.ev({ e: 'killbot', id: victim.bid, by: 0, kind: victim.kind, ctrl: 0, x: r2(victim.x), y: r2(victim.y), z: r2(victim.z), silent: 1 }); this.rosterDirty = true; }
     } else if (cmd === 'kick') {
@@ -704,6 +849,8 @@ class Room {
       if (!b.ctrl) this.botTick(b, dt, now);
       else { if (b.fireT > 0) b.fireT -= dt; if (b.lungeCD > 0) b.lungeCD -= dt; if (b.mgT > 0) b.mgT -= dt; }
     }
+    // 无人机实际位置成对分离: 防止飞行中互相穿插/堆叠(受楼外约束)
+    if (hunting) this.droneSeparate();
     // 波次清除检查
     if (this.phase === 'wave') {
       let waveAlive = 0, anyAlive = 0;
@@ -718,6 +865,9 @@ class Room {
     this.flushEv();
   }
   botTick(b, dt, now) {
+    // 分派: Boss(特斯拉=2 / 宇树=3) / 无人机(1) 各走自己的 AI; 其余为机械狗(0)
+    if (b.kind >= 2) return this.bossTick(b, dt, now);
+    if (b.kind === 1) return this.droneTick(b, dt, now);
     // 冷却
     if (b.fireT > 0) b.fireT -= dt; if (b.lungeCD > 0) b.lungeCD -= dt;
     // 突进中: 直线扑向目标点
@@ -876,14 +1026,662 @@ class Room {
     if (dh < 0.4 && Math.abs(dy) < 0.5) { b.pi++; if (b.pi >= route.length) { b.route = null; b.pi = 0; return true; } }
     return false;
   }
+  // ============================ 无人机 AI(只在建筑外盘旋/多角度追击, 绝不进楼) ============================
+  droneTick(b, dt, now) {
+    if (b.fireT > 0) b.fireT -= dt;
+    const D = BOT_DEF.DRONE;
+    // 侦测: 22m 内 / 高度差 10m 内且无遮挡
+    let seen = null, seenD = 1e9;
+    for (const h of this.humans.values()) {
+      if (!h.alive) continue;
+      const dx = h.x - b.x, dz = h.z - b.z, dy = h.y - b.y, dh = Math.hypot(dx, dz);
+      if (dh > 22 || Math.abs(dy) > 10) continue;
+      if (dh > 4.5 && !this.los(b.x, b.y, b.z, h.x, h.y + 1.3, h.z)) continue;
+      if (dh < seenD) { seenD = dh; seen = h; }
+    }
+    if (seen) {
+      if (b.state !== 'hunt' || b.targetPid !== seen.pid) { b.state = 'hunt'; b.targetPid = seen.pid; b.droneGoal = null; b.idleUntil = 0; b.orbit = Math.random() * TAU; }
+      b.lastSeen = { x: seen.x, y: seen.y, z: seen.z }; b.lastSeenT = now; b.alertT = now;
+      // 发现人类: 立即进入追击; 通知周围 27m 内的狗/无人机一起包抄
+      b.droneGoal = null; b.idleUntil = 0;
+      this.alertNear(b.x, b.z, seen, 27, b.bid);
+    }
+    if (b.state === 'hunt') {
+      const h = this.humans.get(b.targetPid);
+      const visible = !!(seen && (seen.pid === b.targetPid || !b.targetPid));
+      if (visible) b.targetPid = seen.pid;
+      const ls = b.lastSeen;
+      if (!h && !ls) { b.state = 'patrol'; b.droneGoal = null; b.idleUntil = 0; return; }
+      if (!ls) { b.state = 'patrol'; b.droneGoal = null; b.idleUntil = 0; return; }
+      if (!visible && h && now - b.lastSeenT > 5500) {
+        // 跟丢: 在最后目击点附近搜索 9 秒
+        b.state = 'search'; b.searchUntil = now + 9000; b.targetPid = 0; b.droneGoal = null; b.idleUntil = 0;
+        return;
+      }
+      // 盘旋在目标所在建筑外: 轨道中心取目标在楼外的最近安全点, 每架无人机朝不同角度绕圈逼近
+      const cc = this.outsidePoint(ls.x, ls.z, 1.25);
+      b.orbit += (b.orbitDir || 1) * 0.55 * dt;
+      const R0 = 11 + 3 * Math.sin((b.seed || 0) * 7 + (now / 1000) * 0.4);
+      const ox = cc[0] + Math.cos(b.orbit) * R0, oz = cc[1] + Math.sin(b.orbit) * R0;
+      let g = this.outsidePoint(ox, oz, 1.2);
+      g = this.outsidePoint(g[0], g[1], 1.05);
+      // 与其他无人机保持间距, 避免堆叠
+      for (const o of this.bots.values()) {
+        if (o === b || !o.alive || o.kind !== 1 || o.ctrl) continue;
+        const dx = g[0] - o.x, dz = g[1] - o.z, d = Math.hypot(dx, dz);
+        if (d > 0.01 && d < 3.2) { const push = (3.2 - d) * 0.85; g = this.outsidePoint(g[0] + dx / d * push, g[1] + dz / d * push, 1.05); }
+      }
+      const ty = clamp(ls.y + 4.4 + Math.sin((now / 1000) * 0.7 + (b.seed || 0) * 5), 2.6, 24);
+      this.flyDrone(b, g[0], ty, g[1], D.speedHunt, dt);
+      // 开火: 只朝真正看得见的目标(有视野 + 高度差合适)
+      if (visible && h && b.fireT <= 0) {
+        const dh = Math.hypot(h.x - b.x, h.z - b.z), dy = Math.abs(b.y - h.y);
+        if (dh < 32 && dy < 14 && (dh <= 4.5 || this.los(b.x, b.y, b.z, h.x, h.y + 1.2, h.z))) {
+          b.fireT = 1.4 + Math.random() * 1.0;
+          this.ev({ e: 'fx', f: 'bolt', id: b.bid, k: 'drone', x: r2(b.x), y: r2(b.y), z: r2(b.z), tx: r2(h.x), ty: r2(h.y + 1.2), tz: r2(h.z), hit: 1 });
+          if (Math.random() < 0.8) this.damageHuman(h, D.boltDmg, { bot: b });
+        }
+      }
+      return;
+    }
+    if (b.state === 'search') {
+      if (now >= b.searchUntil) { b.state = 'patrol'; b.droneGoal = null; b.idleUntil = 0; return; }
+      if (!b.droneGoal) {
+        const ls = b.lastSeen;
+        const p = this.pickStreet(8, ls ? ls.x : b.x, ls ? ls.z : b.z);
+        const g = this.outsidePoint(p.x, p.z, 1.2);
+        b.droneGoal = { x: g[0], z: g[1] };
+        b.alt = clamp(((ls ? ls.y : 0) + 5 + Math.random() * 3), 3, 16);
+      }
+      this.flyDrone(b, b.droneGoal.x, b.alt, b.droneGoal.z, D.speedPatrol, dt);
+      if (Math.hypot(b.x - b.droneGoal.x, b.z - b.droneGoal.z) < 1.4) { b.droneGoal = null; b.idleUntil = now + 300 + Math.random() * 500; }
+      return;
+    }
+    // 巡逻: 建筑外高空随机游走; 到点悬停一会(计入到达统计)再换下一个楼外点
+    if (!b.droneGoal) {
+      if (!b.idleUntil) b.idleUntil = now + 300 + Math.random() * 700;
+      if (now >= b.idleUntil) {
+        const p = this.pickStreet(18, b.x, b.z);
+        const g = this.outsidePoint(p.x, p.z, 1.2);
+        b.droneGoal = { x: g[0], z: g[1] };
+        b.alt = clamp(5 + Math.random() * 6, 3, 16);
+        b.idleUntil = 0;
+      }
+      return;
+    }
+    this.flyDrone(b, b.droneGoal.x, b.alt, b.droneGoal.z, D.speedPatrol, dt);
+    if (Math.hypot(b.x - b.droneGoal.x, b.z - b.droneGoal.z) < 1.6) { b.droneGoal = null; b.idleUntil = now + 400 + Math.random() * 800; }
+  }
+  // 无人机水平移动: 不寻路, 直线被楼挡住时按 orbitDir 偏转绕行, 逐轴防进楼
   flyDrone(b, tx, ty, tz, speed, dt) {
-    const dx = tx - b.x, dy = ty - b.y, dz = tz - b.z, d = Math.hypot(dx, dy, dz);
-    if (d < 0.02) return;
-    const st = Math.min(speed * dt, d);
-    b.x += dx / d * st; b.y += dy / d * st; b.z += dz / d * st;
+    // 若因外部原因(管理员投放/被挤入等)落在建筑占地区域内: 直接朝最近楼外安全点脱离, 下一帧再恢复常规绕行
+    if (this.insideBld(b.x, b.z, 0.85)) {
+      const op = this.outsidePoint(b.x, b.z, 1.8);
+      const ex = op[0] - b.x, ez = op[1] - b.z, ed = Math.hypot(ex, ez);
+      if (ed > 0.001) { const st = Math.min(speed * dt, ed); b.x += ex / ed * st; b.z += ez / ed * st; }
+      const dy0 = ty - b.y; if (Math.abs(dy0) > 0.02) b.y += clamp(dy0, -speed * dt, speed * dt);
+      b.y = clamp(b.y, 2.4, 26);
+      return;
+    }
+    // 目标点必须在楼外: 落在楼内则推到最近楼外安全点
+    const gp = this.outsidePoint(tx, tz, 1.2); tx = gp[0]; tz = gp[1];
+    let dx = tx - b.x, dz = tz - b.z;
+    const dist = Math.hypot(dx, dz);
+    if (dist > 0.05 && !this.airClear(b.x, b.z, tx, tz, 1.0)) {
+      // 直线被建筑挡住: 按 orbitDir 优先尝试偏转角, 选第一个"线段可通行且落点在楼外"的引导点
+      const base = Math.atan2(dz, dx), dir = b.orbitDir || 1;
+      const probe = Math.min(5.2, Math.max(2.4, dist * 0.45));
+      let best = null;
+      for (const s of [1, -1]) {
+        for (const a of [0.4, 0.8, 1.2, 1.6, 2.0, 2.4]) {
+          const ang = base + dir * s * a;
+          const px = b.x + Math.cos(ang) * probe, pz = b.z + Math.sin(ang) * probe;
+          if (this.insideBld(px, pz, 0.95)) continue;
+          if (!this.airClear(b.x, b.z, px, pz, 1.0)) continue;
+          best = [px, pz]; break;
+        }
+        if (best) break;
+      }
+      if (best) { dx = best[0] - b.x; dz = best[1] - b.z; }
+      else {
+        // 四面被楼围住(极端卡位): 沿 outsidePoint 推出方向脱离
+        const op = this.outsidePoint(b.x, b.z, 1.5);
+        dx = op[0] - b.x; dz = op[1] - b.z;
+        if (Math.hypot(dx, dz) < 0.05) { dx = Math.cos(b.orbit || 0); dz = Math.sin(b.orbit || 0); }
+      }
+    }
     const hd = Math.hypot(dx, dz);
-    if (hd > 0.1) { const want = Math.atan2(dx, dz); let a = want - b.yaw; while (a > Math.PI) a -= TAU; while (a < -Math.PI) a += TAU; b.yaw += a * clamp(7 * dt, 0, 1); }
-    b.y = clamp(b.y, 2.2, 34);
+    if (hd > 0.001) {
+      const step = Math.min(speed * dt, Math.max(hd, 0.05));
+      const ux = dx / hd, uz = dz / hd;
+      const nx = b.x + ux * step, nz = b.z + uz * step;
+      // 逐轴移动: 任何情况下都不进入建筑占地(留 0.85m 余量)
+      if (!this.insideBld(nx, nz, 0.85)) { b.x = nx; b.z = nz; }
+      else if (!this.insideBld(nx, b.z, 0.85)) { b.x = nx; }
+      else if (!this.insideBld(b.x, nz, 0.85)) { b.z = nz; }
+      const want = Math.atan2(dx, dz); let a = want - b.yaw; while (a > Math.PI) a -= TAU; while (a < -Math.PI) a += TAU; b.yaw += a * clamp(7 * dt, 0, 1);
+    }
+    const dy = ty - b.y;
+    if (Math.abs(dy) > 0.02) b.y += clamp(dy, -speed * dt, speed * dt);
+    b.y = clamp(b.y, 2.4, 26);
+  }
+  // 无人机成对分离: 实际位置距离小于 2.4m 且高度相近时互相推开(不堆叠, 不进入建筑)
+  droneSeparate() {
+    const ds = [];
+    for (const b of this.bots.values()) if (b.alive && b.kind === 1 && !b.ctrl) ds.push(b);
+    if (ds.length < 2) return;
+    const MIN = 2.4;
+    for (let i = 0; i < ds.length; i++) for (let j = i + 1; j < ds.length; j++) {
+      const a = ds[i], c = ds[j];
+      if (Math.abs(a.y - c.y) > 2.4) continue;
+      let dx = c.x - a.x, dz = c.z - a.z, d = Math.hypot(dx, dz);
+      if (d >= MIN) continue;
+      if (d < 0.05) { const ang = ((a.seed || 0) + 0.37) * 5.3; dx = Math.cos(ang); dz = Math.sin(ang); d = 1; }
+      const push = (MIN - d) * 0.5, ux = dx / d, uz = dz / d;
+      const ax = a.x - ux * push, az = a.z - uz * push, cx = c.x + ux * push, cz = c.z + uz * push;
+      const okA = !this.insideBld(ax, az, 0.9), okC = !this.insideBld(cx, cz, 0.9);
+      if (okA) { a.x = ax; a.z = az; }
+      if (okC) { c.x = cx; c.z = cz; }
+      if (okA && !okC) { const bx = c.x + ux * push * 2, bz = c.z + uz * push * 2; if (!this.insideBld(bx, bz, 0.9)) { c.x = bx; c.z = bz; } }
+      else if (!okA && okC) { const bx = a.x - ux * push * 2, bz = a.z - uz * push * 2; if (!this.insideBld(bx, bz, 0.9)) { a.x = bx; a.z = bz; } }
+    }
+  }
+
+  // ============================ Boss(特斯拉=kind2 / 宇树=kind3) ============================
+  // Boss 碰撞: 高 0.35~2.15m 的粗胖体积(可通过 2.3m 门洞/电梯门), 忽略 1.35m 以下的矮道具(直接跨过)
+  bossBlocked(x, y, z, r) {
+    r = r || 0.45;
+    const y0 = y + 0.35, y1 = y + 2.15, h = this.hash, hn = this.hn, hs = this.hs, cols = this.cols;
+    const ix0 = clamp(Math.floor((x - r - this.hox) / hs), 0, hn - 1), ix1 = clamp(Math.floor((x + r - this.hox) / hs), 0, hn - 1);
+    const iz0 = clamp(Math.floor((z - r - this.hoz) / hs), 0, hn - 1), iz1 = clamp(Math.floor((z + r - this.hoz) / hs), 0, hn - 1);
+    const stamp = ++this._stampId, st = this._stamp;
+    for (let iz = iz0; iz <= iz1; iz++) for (let ix = ix0; ix <= ix1; ix++) {
+      const cell = h[iz * hn + ix];
+      for (let k = 0; k < cell.length; k++) {
+        const ci = cell[k]; if (st[ci] === stamp) continue; st[ci] = stamp;
+        const c = cols[ci];
+        if (c[3] < x - r || c[0] > x + r || c[5] < z - r || c[2] > z + r) continue;
+        if (c[4] < y0 || c[1] > y1) continue;
+        if (c[4] - c[1] < 1.35 && c[1] < y + 1.4) continue; // 矮道具: Boss 抬腿跨过, 不阻挡寻路
+        return true;
+      }
+    }
+    return false;
+  }
+  // Boss 寻路移动: 每小步 ≤0.3m 防穿墙; 全向被挡时沿 orbitDir 切向绕行
+  bossMove(b, gx, gz, speed, dt) {
+    let dx = gx - b.x, dz = gz - b.z, total = Math.hypot(dx, dz);
+    if (total < 0.02) return true;
+    const yawWant = Math.atan2(dx, dz);
+    let remain = Math.min(speed * dt, total), moved = 0, guard = 0;
+    while (remain > 1e-4 && guard++ < 12) {
+      const s = Math.min(0.3, remain);
+      dx = gx - b.x; dz = gz - b.z; const d = Math.hypot(dx, dz);
+      if (d < 0.03) break;
+      const ux = dx / d, uz = dz / d;
+      if (!this.bossBlocked(b.x + ux * s, b.y, b.z + uz * s, 0.45)) { b.x += ux * s; b.z += uz * s; moved += s; }
+      else {
+        const canX = Math.abs(ux) > 1e-3 && !this.bossBlocked(b.x + ux * s, b.y, b.z, 0.45);
+        const canZ = Math.abs(uz) > 1e-3 && !this.bossBlocked(b.x, b.y, b.z + uz * s, 0.45);
+        if (canX && (!canZ || Math.abs(ux) >= Math.abs(uz))) { b.x += ux * s; moved += s * Math.abs(ux); }
+        else if (canZ) { b.z += uz * s; moved += s * Math.abs(uz); }
+        else {
+          // 正面挡住: 沿轨道方向切向滑一步绕开障碍(固定绕行方向避免来回振荡)
+          const sgn = b.orbitDir || 1, tx = -uz * sgn, tz = ux * sgn;
+          if (!this.bossBlocked(b.x + tx * s, b.y, b.z + tz * s, 0.45)) { b.x += tx * s; b.z += tz * s; moved += s * 0.4; }
+          else break;
+        }
+      }
+      remain -= s;
+    }
+    if (moved > 0.002) {
+      let a = yawWant - b.yaw; while (a > Math.PI) a -= TAU; while (a < -Math.PI) a += TAU;
+      b.yaw += a * clamp(11 * dt, 0, 1);
+      return true;
+    }
+    return false;
+  }
+  // Boss 目标所在位置: 能否通过走/电梯到达? 屋顶/夹层/街面高台(>1.7m) 不可达
+  bossTargetInfo(x, y, z) {
+    const l = this.locate(x, y, z);
+    if (l.bi < 0) return { bi: -1, k: 0, y: 0, reachable: y <= 1.7 };
+    const fy = this.floorY(l.bi, l.k);
+    if (y - fy > 2.6) return { bi: -1, k: 0, y, reachable: false };
+    return { bi: l.bi, k: l.k, y: fy, reachable: true };
+  }
+  // 破窗跳入 2 楼(k=1): 选离目标最近、且起跳点/落点都合法的一面外墙
+  bossJumpPlan(b, bi, tk, px, pz) {
+    const B = this.B[bi], x0 = B.rect[0], x1 = B.rect[1], z0 = B.rect[2], z1 = B.rect[3];
+    const fy = this.floorY(bi, tk);
+    const sides = [
+      { wx: clamp(px, x0 + 1.2, x1 - 1.2), wz: z0, nx: 0, nz: -1, d: Math.abs(pz - z0) },
+      { wx: clamp(px, x0 + 1.2, x1 - 1.2), wz: z1, nx: 0, nz: 1, d: Math.abs(pz - z1) },
+      { wx: x0, wz: clamp(pz, z0 + 1.2, z1 - 1.2), nx: -1, nz: 0, d: Math.abs(px - x0) },
+      { wx: x1, wz: clamp(pz, z0 + 1.2, z1 - 1.2), nx: 1, nz: 0, d: Math.abs(px - x1) }
+    ];
+    sides.sort((a, c) => a.d - c.d);
+    for (const s of sides) {
+      const lx = s.wx - s.nx * 1.7, lz = s.wz - s.nz * 1.7;
+      if (!(lx > x0 + 0.6 && lx < x1 - 0.6 && lz > z0 + 0.6 && lz < z1 - 0.6)) continue;
+      if (this.bossBlocked(lx, fy, lz, 0.45)) continue;
+      for (const sd of [2.8, 3.5]) {
+        const sx = s.wx + s.nx * sd, sz = s.wz + s.nz * sd;
+        if (this.insideBld(sx, sz, 0.5)) continue;
+        if (this.bossBlocked(sx, 0, sz, 0.4)) continue;
+        return { sx, sz, lx, lz, wx: s.wx, wz: s.wz, fy };
+      }
+    }
+    return null;
+  }
+  // 把目标点 (x,z) 吸附到与 compId 连通的最近自由格; 已连通则原样返回
+  navSnapToComp(x, z, compId, maxR) {
+    const n = this.navN, cs = this.navCs, comp = this.comp;
+    const ix = clamp(Math.floor((x - this.navOx) / cs), 0, n - 1), iz = clamp(Math.floor((z - this.navOz) / cs), 0, n - 1);
+    if (!compId || comp[iz * n + ix] === compId) return [x, z];
+    maxR = maxR || 44;
+    for (let r = 1; r <= maxR; r++) {
+      let best = null, bd = 1e9;
+      for (let dz = -r; dz <= r; dz++) for (let dx = -r; dx <= r; dx++) {
+        if (Math.max(Math.abs(dx), Math.abs(dz)) !== r) continue;
+        const cx = ix + dx, cz = iz + dz; if (cx < 0 || cz < 0 || cx >= n || cz >= n) continue;
+        if (comp[cz * n + cx] === compId) { const d = dx * dx + dz * dz; if (d < bd) { bd = d; best = [this.navOx + (cx + 0.5) * cs, this.navOz + (cz + 0.5) * cs]; } }
+      }
+      if (best) return best;
+    }
+    return null;
+  }
+  // 街道寻路(用 1m 街道网格 A*): 走到目标 arriveR 内返回 true
+  bossStreetTo(b, gx, gz, dt, now, speed, arriveR) {
+    arriveR = arriveR === undefined ? 0.9 : arriveR;
+    // 目标若落在封闭死角/非连通区域(例如楼间夹缝), 吸附到自己能走到的最近自由格, 避免 A* 失败后直撞墙
+    const cc = this.comp[this.cellIdx(b.x, b.z)] || 0;
+    if (cc > 0) { const sn = this.navSnapToComp(gx, gz, cc, 44); if (sn) { gx = sn[0]; gz = sn[1]; } }
+    if (Math.hypot(gx - b.x, gz - b.z) <= arriveR) { b.route = null; return true; }
+    const rd = b.routeDest;
+    if (!b.route || !rd || Math.hypot(rd.x - gx, rd.z - gz) > 2.4 || now >= (b.repathT || 0)) {
+      const pts = this.astar(b.x, b.z, gx, gz);
+      b.route = pts.map(p => ({ x: p[0], y: 0, z: p[1] }));
+      b.routeDest = { x: gx, z: gz };
+      b.pi = 0;
+      b.repathT = now + 450 + Math.random() * 300;
+    }
+    let guard = 0;
+    while (b.route && b.pi < b.route.length && guard++ < 4) {
+      const wp = b.route[b.pi];
+      if (Math.hypot(wp.x - b.x, wp.z - b.z) < 0.55) { b.pi++; continue; }
+      const ok = this.bossMove(b, wp.x, wp.z, speed, dt);
+      if (!ok) {
+        // 被挡住: 立刻重算路径并换一个绕行方向
+        b.repathT = 0; b.orbitDir = -(b.orbitDir || 1);
+        b.stuckT = (b.stuckT || 0) + dt;
+        if (b.stuckT > 2.6) { b.stuckT = 0; b.route = null; return true; }
+        return false;
+      }
+      break;
+    }
+    if (b.route && b.pi >= b.route.length) b.route = null;
+    return Math.hypot(gx - b.x, gz - b.z) <= arriveR;
+  }
+  // Boss 搭电梯: 大堂电梯门前(dx,dz) → 对准门中轴 → 门槛/井心(x,z) → 井内升降(liftT) → 出井(liftOut)
+  bossLift(b, bi, tk, lift, dt, speed) {
+    const cx = lift.x, cz = lift.z, dx = lift.dx, dz = lift.dz;
+    const alongX = Math.abs(cx - dx) > Math.abs(cz - dz);
+    if (b.bsub !== 'liftFront' && b.bsub !== 'liftIn') b.bsub = 'liftFront';
+    if (b.bsub === 'liftFront') {
+      const dd = Math.hypot(b.x - dx, b.z - dz);
+      if (dd < 0.8) {
+        // 贴近门前点: 收敛到正对电梯门的中轴线, 再沿轴线进井
+        const k = clamp(12 * dt + 0.2, 0, 1);
+        b.x += (dx - b.x) * k; b.z += (dz - b.z) * k;
+        if (Math.hypot(b.x - dx, b.z - dz) < 0.14) { b.x = dx; b.z = dz; b.bsub = 'liftIn'; }
+        b.yaw = alongX ? (cx > dx ? Math.PI / 2 : -Math.PI / 2) : (cz > dz ? 0 : Math.PI);
+        return false;
+      }
+      const ok = this.bossMove(b, dx, dz, speed, dt);
+      if (!ok) {
+        // 直线被核心筒/家具挡住: 先朝楼入口与电梯门之间的走廊中点挪动
+        const tb = this.B[bi];
+        const mx = (tb.doorIn[0] + dx) / 2, mz = (tb.doorIn[2] + dz) / 2;
+        if (Math.hypot(b.x - mx, b.z - mz) > 0.4) this.bossMove(b, mx, mz, speed, dt);
+        b.stuckT = (b.stuckT || 0) + dt;
+      } else b.stuckT = 0;
+      return false;
+    }
+    // liftIn: 锁定门中轴线直行穿过门槛到井心
+    if (alongX) { b.z += (cz - b.z) * clamp(16 * dt, 0, 1); b.x += clamp(cx - b.x, -speed * dt, speed * dt); }
+    else { b.x += (cx - b.x) * clamp(16 * dt, 0, 1); b.z += clamp(cz - b.z, -speed * dt, speed * dt); }
+    b.yaw = alongX ? (cx > dx ? Math.PI / 2 : -Math.PI / 2) : (cz > dz ? 0 : Math.PI);
+    if (Math.hypot(b.x - cx, b.z - cz) < 0.26) {
+      b.x = cx; b.z = cz;
+      const n = this.B[bi].n;
+      const curK = clamp(Math.round((b.y - this.floorY(bi, 0)) / this.B[bi].FH), 0, n - 1);
+      const dk = Math.abs(tk - curK);
+      b.liftT = 0.55 + 0.4 * dk; b.liftDur = b.liftT;
+      b.liftX = cx; b.liftZ = cz; b.liftFrom = b.y; b.liftTo = this.floorY(bi, tk); b.liftBi = bi;
+      b.bsub = 'liftOut';
+      this.ev({ e: 'fx', f: 'lift', id: b.bid, kind: b.kind === 2 ? 'tesla' : 'unitree', x: r2(cx), y: r2(b.y + 1.5), z: r2(cz), ty: r2(b.liftTo), hit: 1 });
+    }
+    return false;
+  }
+  // Boss 出电梯: 从井心沿门中轴线走出到电梯门前点(dx,dz), 完成后清 bsub
+  bossLiftOut(b, bi, dt, speed) {
+    const lift = this.liftInfo(this.B[bi]);
+    const cx = lift.x, cz = lift.z, dx = lift.dx, dz = lift.dz;
+    const alongX = Math.abs(dx - cx) > Math.abs(dz - cz);
+    if (Math.hypot(b.x - dx, b.z - dz) < 0.26) { b.x = dx; b.z = dz; b.bsub = null; b.route = null; b.repathT = 0; b.stuckT = 0; return true; }
+    if (alongX) { b.z += (cz - b.z) * clamp(16 * dt, 0, 1); b.x += clamp(dx - b.x, -speed * dt, speed * dt); }
+    else { b.x += (cx - b.x) * clamp(16 * dt, 0, 1); b.z += clamp(dz - b.z, -speed * dt, speed * dt); }
+    b.yaw = alongX ? (dx > cx ? Math.PI / 2 : -Math.PI / 2) : (dz > cz ? 0 : Math.PI);
+    return false;
+  }
+  // Boss 从楼内出来: 高层先搭电梯到 0 层 → 走到大门内点 doorIn → 出门到 doorOut
+  bossExitBld(b, cur, dt, speed) {
+    const bi = cur.bi, tb = this.B[bi];
+    if (b.bsub === 'liftOut') { this.bossLiftOut(b, b.liftBi >= 0 ? b.liftBi : bi, dt, speed); return false; }
+    if (cur.k > 0) { this.bossLift(b, bi, 0, this.liftInfo(tb), dt, speed); return false; }
+    const dOutP = tb.doorOut, dInP = tb.doorIn;
+    if (b.bsub === 'exitOut') {
+      if (Math.hypot(b.x - dOutP[0], b.z - dOutP[1]) < 1.5) { b.bsub = null; b.route = null; b.repathT = 0; b.stuckT = 0; return true; }
+      if (!this.bossMove(b, dOutP[0], dOutP[1], speed, dt)) { b.stuckT = (b.stuckT || 0) + dt; if (b.stuckT > 2.2) { b.stuckT = 0; b.bsub = null; } }
+      return false;
+    }
+    if (Math.hypot(b.x - dInP[0], b.z - dInP[2]) < 1.2) { b.bsub = 'exitOut'; b.x = dInP[0]; b.z = dInP[2]; b.y = this.floorY(bi, 0); return false; }
+    if (!this.bossMove(b, dInP[0], dInP[2], speed, dt)) { b.bsub = 'exitOut'; b.stuckT = 0; }
+    return false;
+  }
+  // Boss 行走/跳窗/电梯/追出楼的总入口: 返回是否到达目标点附近
+  bossNavigate(b, px, py, pz, ti, tk, D, dt, now, speed) {
+    if (b.bsub === 'liftOut') {
+      const lb = b.liftBi >= 0 ? b.liftBi : 0;
+      this.bossLiftOut(b, lb, dt, speed);
+      return false;
+    }
+    const cur = this.locate(b.x, b.y, b.z);
+    if (ti < 0) {
+      if (cur.bi >= 0) return this.bossExitBld(b, cur, dt, speed);
+      if (b.bsub === 'enter' || b.bsub === 'lobby' || b.bsub === 'exit' || b.bsub === 'exitOut') { b.bsub = null; b.route = null; }
+      return this.bossStreetTo(b, px, pz, dt, now, speed, 0.9);
+    }
+    const tb = this.B[ti];
+    if (cur.bi === ti) {
+      if (cur.k === tk) {
+        if (b.bsub === 'enter' || b.bsub === 'lobby' || b.bsub === 'exit' || b.bsub === 'exitOut') { b.bsub = null; b.route = null; }
+        const d = Math.hypot(px - b.x, pz - b.z);
+        if (d <= 1.6) {
+          const want = Math.atan2(px - b.x, pz - b.z); let a = want - b.yaw; while (a > Math.PI) a -= TAU; while (a < -Math.PI) a += TAU;
+          b.yaw += a * clamp(10 * dt, 0, 1);
+          return true;
+        }
+        this.bossMove(b, px, pz, speed, dt);
+        return Math.hypot(px - b.x, pz - b.z) <= 1.6;
+      }
+      // 同楼不同层: 搭电梯
+      this.bossLift(b, ti, tk, this.liftInfo(tb), dt, speed);
+      return false;
+    }
+    if (cur.bi >= 0) return this.bossExitBld(b, cur, dt, speed);
+    // 在楼外 & 目标在 ti 楼:
+    // 目标在 2 楼(k=1) 且跳跃冷却完毕 → 优先破窗跳入
+    if (tk === 1 && b.jumpCd <= 0 && b.bsub !== 'enter' && b.bsub !== 'lobby') {
+      const jp = this.bossJumpPlan(b, ti, tk, px, pz);
+      if (jp) {
+        const ds = Math.hypot(jp.sx - b.x, jp.sz - b.z);
+        if (ds < 2.0) {
+          b.jumpA = { x: b.x, y: b.y, z: b.z }; b.jumpB = { x: jp.lx, y: jp.fy, z: jp.lz };
+          b.jumpT = 0.95; b.jumpDur = 0.95; b.jumpArc = 2.2;
+          b.route = null; b.repathT = 0; b.bsub = null; b.stuckT = 0;
+          b.yaw = Math.atan2(jp.lx - b.x, jp.lz - b.z);
+          this.ev({ e: 'fx', f: 'bossjump', id: b.bid, kind: b.kind === 2 ? 'tesla' : 'unitree', x: r2(b.x), y: r2(b.y), z: r2(b.z), tx: r2(jp.lx), ty: r2(jp.fy), tz: r2(jp.lz), wx: r2(jp.wx), wy: r2(jp.fy + 1.75), wz: r2(jp.wz), hit: 1 });
+          return false;
+        }
+        return this.bossStreetTo(b, jp.sx, jp.sz, dt, now, speed, 0.9);
+      }
+    }
+    // 走正门: 先到 doorOut, 再进门内点 doorIn → 大堂 → 电梯
+    if (b.bsub === 'enter' || b.bsub === 'lobby') {
+      const din = Math.hypot(b.x - tb.doorIn[0], b.z - tb.doorIn[2]);
+      if (din < 0.85) {
+        b.x = tb.doorIn[0]; b.z = tb.doorIn[2]; b.y = this.floorY(ti, 0);
+        b.route = null; b.repathT = 0; b.stuckT = 0;
+        const lc = this.locate(b.x, b.y, b.z);
+        if (lc.bi !== ti) { // 还卡在门洞判定线上: 沿进门方向再推 0.35m
+          const ux = tb.doorIn[0] - tb.doorOut[0], uz = tb.doorIn[2] - tb.doorOut[1], ul = Math.hypot(ux, uz) || 1;
+          b.x += ux / ul * 0.35; b.z += uz / ul * 0.35;
+        }
+        if (tk === 0) { b.bsub = null; return Math.hypot(px - b.x, pz - b.z) <= 1.6; }
+        b.bsub = 'lobby';
+        this.bossLift(b, ti, tk, this.liftInfo(tb), dt, speed);
+        return false;
+      }
+      if (!this.bossMove(b, tb.doorIn[0], tb.doorIn[2], speed, dt)) { b.stuckT = (b.stuckT || 0) + dt; } else b.stuckT = 0;
+      return false;
+    }
+    if (Math.hypot(b.x - tb.doorOut[0], b.z - tb.doorOut[1]) < 1.7) { b.bsub = 'enter'; return false; }
+    return this.bossStreetTo(b, tb.doorOut[0], tb.doorOut[1], dt, now, speed, 1.1);
+  }
+  // Boss 出手: 特斯拉=远程电弧(9.5m) / 宇树=近身重击(4.6m), 伤害 380(机器狗扑击 38 的 10 倍)
+  bossStrike(b, now) {
+    const D = b.kind === 2 ? BOT_DEF.TESLA : BOT_DEF.UNITREE;
+    const kind = b.kind === 2 ? 'tesla' : 'unitree';
+    const pid = b.atkPid; b.atkPid = 0;
+    const h = pid ? this.humans.get(pid) : null;
+    const fx = b.x + Math.sin(b.yaw) * 1.1, fz = b.z + Math.cos(b.yaw) * 1.1, fromY = b.y + 2.15;
+    let tx, ty, tz, hit = 0;
+    if (h && h.alive) {
+      tx = h.x; ty = h.y + 1.05; tz = h.z;
+      const dh = Math.hypot(h.x - b.x, h.z - b.z), dy = Math.abs(h.y - b.y);
+      const rr = D.range + (b.kind === 3 ? 1.0 : 1.8), vr = b.kind === 2 ? 6.5 : 3.0;
+      if (dh <= rr && dy <= vr && (dh <= 3 || this.los(b.x, fromY, b.z, h.x, h.y + 1.05, h.z))) hit = 1;
+    } else {
+      tx = fx + Math.sin(b.yaw) * 4; ty = b.y + 0.8; tz = fz + Math.cos(b.yaw) * 4;
+    }
+    this.ev({ e: 'fx', f: 'bossatk', id: b.bid, kind, x: r2(fx), y: r2(fromY), z: r2(fz), tx: r2(tx), ty: r2(ty), tz: r2(tz), hit });
+    if (hit) this.damageHuman(h, D.atkDmg, { bot: b });
+  }
+  // 人类躲到 Boss 去不了的地方(屋顶/高台/夹层): 绕外圈找突破口, 呼叫周围机械 + 定期召集机器狗/无人机, 不死等
+  bossSiege(b, h, D, dt, now) {
+    const cxz = this.outsidePoint(h.x, h.z, 4.0);
+    b.siegeA = (b.siegeA || 0) + (b.orbitDir || 1) * 0.35 * dt;
+    const R0 = 6.5 + 2.5 * Math.sin((b.seed || 0) + (now / 1000) * 0.3);
+    const px = cxz[0] + Math.cos(b.siegeA) * R0, pz = cxz[1] + Math.sin(b.siegeA) * R0;
+    const g = this.outsidePoint(px, pz, 1.3);
+    this.bossNavigate(b, g[0], 0, g[1], -1, 0, D, dt, now, D.speedHunt);
+    // 每隔 3.5s 把人类真实位置发给 55m 内的狗 / 无人机, 让它们一起围攻
+    if (now - (b.alertT2 || 0) > 3500) {
+      b.alertT2 = now;
+      const hp = h.pid || b.targetPid;
+      for (const o of this.bots.values()) {
+        if (o === b || !o.alive || o.ctrl || o.kind >= 2) continue;
+        if (Math.hypot(o.x - b.x, o.z - b.z) > 55) continue;
+        if (o.state === 'hunt' && o.targetPid === hp && now - o.lastSeenT < 1500) continue;
+        o.state = 'hunt'; o.targetPid = hp; o.lastSeen = { x: h.x, y: h.y, z: h.z }; o.lastSeenT = now; o.alertT = now; o.repathT = 0; o.route = null; o.idleUntil = 0;
+        if (o.kind === 1) { o.droneGoal = null; o.alt = clamp(h.y + 5, 4, 18); }
+      }
+    }
+    // 召集: 每 ~11~14 秒在 Boss 附近放出 1 只机器狗 + 1 架无人机(非波次追加, 额外数 ≤10 且总数受 maxBots+10 保护)
+    if (b.summonT <= 0) {
+      b.summonT = 11 + Math.random() * 3;
+      let extra = 0, total = 0;
+      for (const o of this.bots.values()) if (o.alive) { total++; if (!o.waveBot && !o.ctrl) extra++; }
+      if (extra < 10 && total < Math.max(8, this.cfg.maxBots + 10)) {
+        let n = 0; const hp = h.pid || b.targetPid;
+        for (const k of [0, 1]) {
+          let p = null;
+          for (let t = 0; t < 5; t++) {
+            const ang = Math.random() * TAU, rr = 1.2 + Math.random() * (t < 3 ? 1.6 : 4.0);
+            const q = this.outsidePoint(b.x + Math.cos(ang) * rr, b.z + Math.sin(ang) * rr, 1.2);
+            let clash = false;
+            for (const o of this.bots.values()) if (o.alive && Math.hypot(o.x - q[0], o.z - q[1]) < 1.5) { clash = true; break; }
+            if (!clash) { p = q; break; }
+            if (!p) p = q;
+          }
+          if (!p) continue;
+          const nb = this.mkBot(k, p[0], k === 1 ? clamp(h.y + 4, 4, 12) : 0, p[1], { waveBot: false });
+          nb.state = 'hunt'; nb.targetPid = hp; nb.lastSeen = { x: h.x, y: h.y, z: h.z }; nb.lastSeenT = now; nb.alertT = now; nb.repathT = 0;
+          if (k === 1) nb.alt = clamp(h.y + 5, 4, 18);
+          this.ev({ e: 'spawn', kind: k, bid: nb.bid, x: r2(nb.x), y: r2(nb.y), z: r2(nb.z) });
+          n++;
+        }
+        if (n) { this.ev({ e: 'fx', f: 'summon', id: b.bid, kind: b.kind === 2 ? 'tesla' : 'unitree', x: r2(b.x), y: r2(b.y + 1.6), z: r2(b.z), n }); this.rosterDirty = true; }
+      }
+    }
+  }
+  bossTick(b, dt, now) {
+    const D = b.kind === 2 ? BOT_DEF.TESLA : BOT_DEF.UNITREE;
+    if (b.atkT > 0) b.atkT -= dt;
+    if (b.jumpCd > 0) b.jumpCd -= dt;
+    if (b.liftCd > 0) b.liftCd -= dt;
+    if (b.summonT > 0) b.summonT -= dt;
+    // 跳跃中(破窗跳 2 楼): 抛物线, 期间不攻击
+    if (b.jumpT > 0) {
+      b.jumpT -= dt;
+      const k = clamp(1 - b.jumpT / b.jumpDur, 0, 1);
+      const A = b.jumpA, B = b.jumpB;
+      if (A && B) {
+        b.x = A.x + (B.x - A.x) * k;
+        b.z = A.z + (B.z - A.z) * k;
+        b.y = A.y + (B.y - A.y) * k + 4 * (b.jumpArc || 2.2) * k * (1 - k);
+      }
+      if (b.jumpT <= 0) {
+        if (B) { b.x = B.x; b.z = B.z; b.y = B.y; }
+        b.jumpT = 0; b.jumpCd = 4.5; b.route = null; b.repathT = 0; b.bsub = null; b.stuckT = 0;
+      }
+      return;
+    }
+    // 电梯井内升降: 锁定井心, 高度平滑过渡
+    if (b.liftT > 0) {
+      b.liftT -= dt;
+      const k = clamp(1 - b.liftT / b.liftDur, 0, 1);
+      b.x = b.liftX; b.z = b.liftZ;
+      b.y = b.liftFrom + (b.liftTo - b.liftFrom) * k;
+      if (b.liftT <= 0) { b.y = b.liftTo; b.liftT = 0; b.liftCd = 1.0; b.bsub = 'liftOut'; b.stuckT = 0; }
+      return;
+    }
+    // 出手前摇(蓄力): 转向目标, 到点结算
+    if (b.atkWind > 0) {
+      b.atkWind -= dt;
+      const th = this.humans.get(b.atkPid);
+      if (th) {
+        const want = Math.atan2(th.x - b.x, th.z - b.z); let a = want - b.yaw; while (a > Math.PI) a -= TAU; while (a < -Math.PI) a += TAU;
+        b.yaw += a * clamp(12 * dt, 0, 1);
+      }
+      if (b.atkWind <= 0) this.bossStrike(b, now);
+      return;
+    }
+    // 侦测: 34m 内 / 高度差 13m 内, 近处免 LOS, 取最近的人类
+    let seen = null, seenD = 1e9;
+    for (const h of this.humans.values()) {
+      if (!h.alive) continue;
+      const dx = h.x - b.x, dz = h.z - b.z, dy = h.y - b.y, dh = Math.hypot(dx, dz);
+      if (dh > 34 || Math.abs(dy) > 13) continue;
+      if (dh > 3 && !this.los(b.x, b.y + 2.05, b.z, h.x, h.y + 1.15, h.z)) continue;
+      if (dh < seenD) { seenD = dh; seen = h; }
+    }
+    if (seen) {
+      if (b.state !== 'hunt' || b.targetPid !== seen.pid) { b.state = 'hunt'; b.targetPid = seen.pid; b.bsub = null; b.route = null; b.repathT = 0; b.patrolTgt = null; b.searchTgt = null; }
+      b.lastSeen = { x: seen.x, y: seen.y, z: seen.z }; b.lastSeenT = now; b.alertT = now;
+      if (now - (b.alertT2 || 0) > 3000) { b.alertT2 = now; this.alertNear(b.x, b.z, seen, 36, b.bid); }
+    }
+    // 攻击判定: 只在直接看见目标且在攻击距离/高度内
+    if (seen && b.atkT <= 0) {
+      const dh = Math.hypot(seen.x - b.x, seen.z - b.z), dy = Math.abs(seen.y - b.y);
+      const vr = b.kind === 2 ? 6.5 : 3.0;
+      if (dh <= D.range && dy <= vr && (dh <= 3 || this.los(b.x, b.y + 2.15, b.z, seen.x, seen.y + 1.1, seen.z))) {
+        b.atkT = (b.kind === 2 ? 1.7 : 1.15) + Math.random() * 0.4;
+        b.atkWind = b.kind === 2 ? 0.42 : 0.28;
+        b.atkPid = seen.pid;
+        const want = Math.atan2(seen.x - b.x, seen.z - b.z); let a = want - b.yaw; while (a > Math.PI) a -= TAU; while (a < -Math.PI) a += TAU;
+        b.yaw += a * 0.6;
+        b.route = null; b.stuckT = 0;
+        return;
+      }
+    }
+    // 追击状态
+    if (b.state === 'hunt') {
+      const h = this.humans.get(b.targetPid);
+      const visible = !!(seen && (seen.pid === b.targetPid || !b.targetPid));
+      if (visible) b.targetPid = seen.pid;
+      const ls = b.lastSeen;
+      if (!ls) { b.state = 'patrol'; b.bsub = null; b.route = null; return; }
+      // 跟丢时先从其他机械(狗/无人机)那里刷新最后目击点: 它们可能正跟着人类
+      if (!visible && now - b.lastSeenT > 1500) {
+        let bestT = b.lastSeenT, bl = null;
+        for (const o of this.bots.values()) {
+          if (o === b || !o.alive || o.ctrl || o.kind >= 2 || !o.lastSeen) continue;
+          if (o.targetPid !== b.targetPid) continue;
+          if (o.lastSeenT > bestT) { bestT = o.lastSeenT; bl = o.lastSeen; }
+        }
+        if (bl) { ls.x = bl.x; ls.y = bl.y; ls.z = bl.z; b.lastSeen = { x: bl.x, y: bl.y, z: bl.z }; b.lastSeenT = bestT; }
+      }
+      // 目标点: 看见时用真实位置, 丢失时用最后目击点
+      const tgt = visible ? seen : ls;
+      const ti = this.bossTargetInfo(tgt.x, tgt.y, tgt.z);
+      const cur = this.locate(b.x, b.y, b.z);
+      const sameFloorHigher = ti.bi >= 0 && cur.bi === ti.bi && cur.k === ti.k && (tgt.y - b.y) > 2.3 && Math.hypot(tgt.x - b.x, tgt.z - b.z) < 4.5;
+      if (!ti.reachable || sameFloorHigher) {
+        // 目标在 Boss 去不了的地方(屋顶/高台/夹层) → 不原地死等: 绕外圈找突破口 + 召集机械
+        const hRef = (h && h.alive) ? h : { x: ls.x, y: ls.y, z: ls.z, pid: b.targetPid || 0 };
+        this.bossSiege(b, hRef, D, dt, now);
+        return;
+      }
+      if (!visible && h && now - b.lastSeenT > 6500) {
+        const dl = Math.hypot(b.x - ls.x, b.z - ls.z);
+        // 跟丢: 在最后目击点附近/长时间找不到 → 搜索 8 秒; 否则继续冲向最后目击点
+        if ((dl < 7 && Math.abs(b.y - ls.y) < 4) || now - b.lastSeenT > 18000) {
+          b.state = 'search'; b.searchUntil = now + 8000; b.targetPid = 0; b.route = null; b.repathT = 0; b.patrolTgt = null; b.searchTgt = null; b.bsub = null;
+          return;
+        }
+      }
+      const tx = tgt.x, ty = ti.bi >= 0 ? ti.y : tgt.y, tz = tgt.z;
+      const before = Math.hypot(tx - b.x, tz - b.z) + Math.abs(ty - b.y) * 0.5;
+      this.bossNavigate(b, tx, ty, tz, ti.bi, ti.k, D, dt, now, D.speedHunt);
+      // 卡住检测: 位置/高度差几乎没有缩短累计超 2.4s → 清空子状态重试并反转绕行方向
+      const after = Math.hypot(tx - b.x, tz - b.z) + Math.abs(ty - b.y) * 0.5;
+      const busy = b.jumpT > 0 || b.liftT > 0 || b.bsub === 'liftOut';
+      if (!busy && after > before - 0.03) {
+        b.stuckT = (b.stuckT || 0) + dt;
+        if (b.stuckT > 2.4) { b.stuckT = 0; b.bsub = null; b.route = null; b.repathT = 0; b.orbitDir = -(b.orbitDir || 1); if (b.liftBi >= 0 && Math.abs(b.y - this.floorY(b.liftBi, 0)) > 1) b.y = this.floorY(b.liftBi, Math.round((b.y - this.floorY(b.liftBi, 0)) / this.B[b.liftBi].FH)); }
+      } else if (!busy) b.stuckT = 0;
+      return;
+    }
+    // 搜索状态(跟丢后): 去最后目击点附近/随机街道点看一圈, 超时回巡逻
+    if (b.state === 'search') {
+      if (now >= b.searchUntil) { b.state = 'patrol'; b.route = null; b.repathT = 0; b.patrolTgt = null; b.searchTgt = null; b.bsub = null; b.idleUntil = 0; return; }
+      const ls = b.lastSeen;
+      if (!b.searchTgt) {
+        if (!b.idleUntil) b.idleUntil = now + 300 + Math.random() * 700;
+        if (now >= b.idleUntil) {
+          b.idleUntil = 0;
+          let p = null;
+          if (ls && Math.hypot(ls.x - b.x, ls.z - b.z) < 32) {
+            const q = this.outsidePoint(ls.x + (Math.random() - 0.5) * 10, ls.z + (Math.random() - 0.5) * 10, 1.6);
+            if (!this.insideBld(q[0], q[1], 1.0)) p = { x: q[0], z: q[1] };
+          }
+          if (!p) { const q = this.pickStreet(10, b.x, b.z); p = { x: q.x, z: q.z }; }
+          b.searchTgt = p; b.route = null; b.stuckT = 0;
+        }
+        return;
+      }
+      const tg = b.searchTgt;
+      if (Math.hypot(tg.x - b.x, tg.z - b.z) < 2.0) { b.searchTgt = null; b.idleUntil = now + 300 + Math.random() * 600; return; }
+      const done = this.bossNavigate(b, tg.x, 0, tg.z, -1, 0, D, dt, now, D.speedPatrol);
+      if (done) { b.searchTgt = null; b.idleUntil = now + 300 + Math.random() * 600; }
+      return;
+    }
+    // 巡逻: 街道随机游走, 到点歇一会再换点
+    if (!b.patrolTgt) {
+      if (!b.idleUntil) b.idleUntil = now + 300 + Math.random() * 600;
+      if (now >= b.idleUntil) {
+        b.idleUntil = 0;
+        const p = this.pickStreet(22, b.x, b.z);
+        b.patrolTgt = { x: p.x, z: p.z }; b.route = null; b.stuckT = 0;
+      }
+      return;
+    }
+    const tg = b.patrolTgt;
+    if (Math.hypot(tg.x - b.x, tg.z - b.z) < 2.2) { b.patrolTgt = null; b.idleUntil = now + 400 + Math.random() * 700; b.route = null; return; }
+    const done = this.bossNavigate(b, tg.x, 0, tg.z, -1, 0, D, dt, now, D.speedPatrol);
+    if (done) { b.patrolTgt = null; b.idleUntil = now + 400 + Math.random() * 700; b.route = null; }
   }
   // 客户端位置上报
   pos(conn, m) {
@@ -919,8 +1717,9 @@ class Room {
     const now = this.now;
     const humans = [...this.humans.values()].map(h => ({ id: h.pid, name: h.name, guest: h.guest, reg: h.reg, kills: h.kills, deaths: h.deaths, score: h.score, alive: h.alive, rs: h.alive ? 0 : Math.max(0, Math.ceil((h.respawnAt - now) / 100) / 10), ping: Math.round(h.ping || 0) }));
     const robots = [...this.robots.values()].map(r => ({ id: r.pid, name: r.name, guest: r.guest, reg: r.reg, kind: r.kind, kills: r.kills, deaths: r.deaths, score: r.score, alive: r.alive, rs: r.alive ? 0 : Math.max(0, Math.ceil((r.respawnAt - now) / 100) / 10), ping: Math.round(r.ping || 0) }));
-    let d = 0, u = 0; for (const x of this.bots.values()) if (x.alive && !x.ctrl) { if (x.kind === 0) d++; else u++; }
-    return { t: 'roster', now, w: this.wave, ph: this.phase, end: this.phaseEnd || 0, nw: this.nextWaveAt || 0, waveMs: this.waveMs, left: this.phaseEnd ? Math.max(0, Math.ceil((this.phaseEnd - now) / 100) / 10) : 0, maxH: this.cfg.maxHumans, cfg: this.cfg, humans, robots, bots: { d, u }, online: this.onlineCount || 0, admins: [...this.admins.values()].map(a => a.user ? a.user.name : 'admin'), uptime: Math.round((now - this.t0) / 1000) };
+    let d = 0, u = 0, tesla = 0, unitree = 0;
+    for (const x of this.bots.values()) if (x.alive && !x.ctrl) { if (x.kind === 0) d++; else if (x.kind === 1) u++; else if (x.kind === 2) tesla++; else if (x.kind === 3) unitree++; }
+    return { t: 'roster', now, w: this.wave, ph: this.phase, end: this.phaseEnd || 0, nw: this.nextWaveAt || 0, waveMs: this.waveMs, left: this.phaseEnd ? Math.max(0, Math.ceil((this.phaseEnd - now) / 100) / 10) : 0, maxH: this.cfg.maxHumans, cfg: this.cfg, humans, robots, bots: { d, u, tesla, unitree }, online: this.onlineCount || 0, admins: [...this.admins.values()].map(a => a.user ? a.user.name : 'admin'), uptime: Math.round((now - this.t0) / 1000) };
   }
 }
 module.exports = { Room, CFG_DEF, BOT_DEF };
