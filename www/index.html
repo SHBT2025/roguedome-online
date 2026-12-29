@@ -575,7 +575,7 @@ button.rb-unit:hover{border-color:#ff7a1a;background:linear-gradient(160deg,rgba
     <label>休息秒数<input id="ap-rest" type="number" min="0" max="600" value="30"></label>
   </div>
   <div class="ap-row wrap"><button data-adm="setcfg">应用波次配置</button><button data-adm="rest">应用休息时长</button></div>
-  <div class="ap-sec">Boss 投放 <span>生命 / 攻击力为机械犬 10 倍 · 体积 2 倍 · 只能搭电梯与破窗跳 2 楼</span></div>
+  <div class="ap-sec">Boss 投放 <span>生命 / 攻击力为机械犬 10 倍 · 体积 2 倍 · 真实碰撞不进楼，只翻越矮楼并集结增援</span></div>
   <div class="ap-row wrap">
     <button data-adm="addTesla">+ 特斯拉机器人</button><button data-adm="addUnitree">+ 宇树机器人</button>
     <button data-adm="delTesla">− 特斯拉机器人</button><button data-adm="delUnitree">− 宇树机器人</button>
@@ -4474,11 +4474,13 @@ function decorate(b){
     const midOn=R()<0.5;                // 与原实现同样消耗随机数
     const bandMid=M.band[ri(0,4)];      // 与原实现同样消耗随机数
     // 中段彩色饰带:只跨窗洞,不压框架柱
+    // 低层(矮楼/小高层)的 my 会落到底层 3.72~4.14 彩色饰带(或 3.7~6.0 招牌墙带)的高度区间,
+    // 两者的正面都在 d=+0.05 → 共面 z-fighting(绿/洋红噪点 + 随镜头闪)。my 低于 6.05 时一律不画。
     if(midOn){
       const st=FXSTYLE[style%FXSTYLE.length];
       const fs=fxFaces(x0,x1,z0,z1);
       const my=Math.min(h-2.2,h*0.5);
-      for(const f of fs){
+      if(my>=6.05)for(const f of fs){
         const nb=Math.max(2,Math.round(f.L/st.bay)),bw=f.L/nb,pw=Math.min(st.pier,bw*0.52);
         for(let i=0;i<nb;i++){
           const s0=i*bw+pw/2+0.03,s1=(i+1)*bw-pw/2-0.03;
@@ -13652,8 +13654,8 @@ function olOnEv(m){
     // Boss 出现: 特斯拉机器人 / 宇树机器人(每 5 波 1 次, 各 1 台; 管理员也可随时投放)
     const nm=m.name||olBotLabel(olBotKind(m.kind));
     olFeed('bad','Boss 出现：'+nm+' · 生命/攻击力为机械犬 10 倍');
-    if(ON.mode==='human'||ON.mode==='robot')banner('Boss 来袭 · '+nm,'生命与攻击力 ×10 · 会搭电梯与破窗跳楼 · 甩不掉',3.8);
-    if(ON.mode==='human')radio('指挥部',nm+' 进入战场！它的生命和攻击力是机械犬的十倍,别在开阔地硬拼,往楼里或高处撤。');
+    if(ON.mode==='human'||ON.mode==='robot')banner('Boss 来袭 · '+nm,'生命与攻击力 ×10 · 真实体积不进楼 · 会翻越矮楼并召集增援 · 甩不掉',3.8);
+    if(ON.mode==='human')radio('指挥部',nm+' 进入战场！它的生命和攻击力是机械犬的十倍,别在开阔地硬拼；进楼能躲开它本体,但它会召集机器狗和无人机封门。');
     return;
   }
   if(e==='music'){olApplyRoomTrack(m.track);if(ON.adminMode){const el=$('ap-music');if(el&&document.activeElement!==el&&el.dataset.dirty!=='1')el.value=String(clamp(ON.roomTrack|0,0,5));}return;}
