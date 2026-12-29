@@ -28,7 +28,7 @@ server/
   mapdata.json     从游戏地图导出的服务端数据：街道导航网格、碰撞盒、5 栋可进入大楼、276 个室内出生点
   package.json     node >= 18，仅依赖 ws
 www/
-  index.html       联机版游戏客户端（与单机版同一个单文件 HTML，构建自 weilaifpsm4 仓库的 _build/）
+  index.html       联机版游戏客户端（单文件 HTML，构建自本地 _build/：`node build.mjs` 同时产出单机版 neon-breach.html 与联机版 neon-breach-online.html；联机版只把统计脚本 data-site 换成联机专用 ID，其余字节与单机版完全一致）
 deploy/
   sync.sh                      服务器定时拉取脚本（systemd timer 每 60 秒）
   app-roguedome.service.example systemd 服务模板（真实密码在服务器的 unit 文件里）
@@ -36,6 +36,14 @@ deploy/
   9.axxxt.com.conf.example     nginx 配置模板（HTTP→HTTPS，/api/ 与 /ws 反代 127.0.0.1:8300）
   setup-server.sh              服务器一次性初始化脚本（目录/用户/克隆/npm ci/unit/nginx 占位）
 ```
+
+## 流量统计（与单机版分开）
+
+- 页面内嵌站长自用统计脚本 `https://a.axxxt.com/tracker.js`（`data-site` 区分站点）：
+  - 联机版（9.axxxt.com，本仓库 `www/index.html`）→ 站点 ID **`aZzH_My_pHsOkH91`**，只统计从 9.axxxt.com 进入的访问；
+  - 单机版（GitHub Pages `shbt2025.github.io/weilaifpsm4/` 与 `m4.tw80.com`，均自动部署自 `weilaifpsm4` 仓库）→ 沿用原站点 ID **`iywmZ0WOaZ5X_G10`**，不受联机版影响。
+- 构建（游戏工程 `_build/` 下）：`node build.mjs` 同时生成 `neon-breach.html`（单机版，旧 ID）和 `neon-breach-online.html`（联机版，新 ID），两者只差 `data-site` 一个属性，单机版产物字节不变。
+- 发布联机版：把 `neon-breach-online.html` 复制为 `_deploy/roguedome-online/www/index.html` 后 commit + push 本仓库；**不要**把联机版构建推到 `weilaifpsm4` 仓库（那会同步影响 Pages 与 m4.tw80.com）。
 
 ## 运行（本地开发）
 
