@@ -28,7 +28,7 @@ const BOT_DEF = {
   UNITREE: { hp: 1500, armor: 600, speedPatrol: 4.0, speedHunt: 11.2, atkDmg: 380, lungeDmg: 380, range: 4.6, radius: 0.85, height: 3.2, meleeR: 4.6, meleeDmg: 380, gunR: 12.5, gunDmg: 220 }
 };
 // ===== 真实体积碰撞参数(与客户端模型一致) =====
-// 机械狗: 身体半径 0.42 / 高 1.0 / 可跨台阶 0.46(能一格格走上 0.30m 踏步的折返楼梯; 1.05m 宽梯道留出余量)
+// 机械狗: 身体半径 0.42 / 高 1.0 / 可跨台阶 0.46(能一格格走上 0.30m 踏步的折返楼梯; 1.5m 宽梯道留出余量)
 const DOG_R = 0.42, DOG_H = 1.0, DOG_STEP = 0.46;
 // Boss 机甲: 实测模型高 3.25m、半径 0.85m —— 进不了 2.8m 高的楼门 / 1.3m 宽 2.3m 高的电梯门 / 1.9m 高的窗洞
 const BOSS_R = 0.85, BOSS_H = 3.25, BOSS_STEP = 0.45;
@@ -101,6 +101,10 @@ class Room {
     }
     // 碰撞盒空间哈希(用于视野 LOS / Boss 碰撞)
     this.cols = map.cols;
+    // 碎窗同步: map.glass[i] = 第 i 块玻璃的碰撞盒在 cols 里的下标(旧 mapdata 没有这个字段 → 不支持碎窗同步, brk 消息直接忽略)
+    this.glass = Array.isArray(map.glass) ? map.glass : [];
+    this.brkOff = new Uint8Array(this.cols.length);   // 1 = 这块玻璃已被打碎: 只在 los() 里跳过(视野放行), solidAt / groundAt / 导航网格都不动
+    this.glassBroken = [];                           // 已碎的玻璃 id(joined 回执带上, resetGame 清空)
     // 东西大道尽头施工围挡后的荒地口袋(客户端有物理侧围挡 + 判定, 服务端再兜一道: 不接受落在里面的坐标)
     this.barriers = (map.barriers || []).map(r => ({ x0: r[0], z0: r[1], x1: r[2], z1: r[3] }));
     this.hs = 8; this.hn = 40; this.hox = -160; this.hoz = -160;
@@ -217,7 +221,7 @@ class Room {
     if (b.lift) return b.lift;
     const x0 = b.rect[0], x1 = b.rect[1], z0 = b.rect[2], z1 = b.rect[3], W = b.W, D = b.D, side = b.side;
     const P = (u, v) => side === 's' ? [x0 + u, z0 + v] : side === 'n' ? [x1 - u, z1 - v] : side === 'e' ? [x0 + v, z1 - u] : [x1 - v, z0 + u];
-    const c = P(W / 2 + 1.2, D / 2 + 1.05), d = P(W / 2 + 1.2, D / 2 + 3.15), th = P(W / 2 + 1.2, D / 2 + 2.35);
+    const c = P(W / 2 + 1.65, D / 2 + 1.47), d = P(W / 2 + 1.65, D / 2 + 3.57), th = P(W / 2 + 1.65, D / 2 + 2.77);
     b.lift = { x: c[0], z: c[1], dx: d[0], dz: d[1], ex: th[0], ez: th[1] };
     return b.lift;
   }
@@ -376,7 +380,8 @@ class Room {
     for (let iz = 0; iz < nz; iz++) for (let ix = 0; ix < nx; ix++) {
       const x = x0 + (ix + 0.5) * cs, z = z0 + (iz + 0.5) * cs;
       const uv = this.bVU(b, x, z);
-      let blocked = uv[0] > cu - 2.55 && uv[0] < cu + 2.55 && uv[1] > cv - 2.4 && uv[1] < cv + 2.4;
+      // 核心筒 5.8 × 5.44(2026-12-30 加宽楼梯后;原来是 4.9 × 4.6 → ±2.55 / ±2.4),四周各留 0.1m
+      let blocked = uv[0] > cu - 3.0 && uv[0] < cu + 3.0 && uv[1] > cv - 2.82 && uv[1] < cv + 2.82;
       if (!blocked) blocked = this.solidAt(x, fy, z, DOG_R, DOG_H, DOG_STEP);
       g[iz * nx + ix] = blocked ? 1 : 0;
     }
@@ -448,10 +453,13 @@ class Room {
   }
   // 折返楼梯路径点(建筑局部 u,v → 世界 x,z): 楼梯门 → 南平台 → 西梯道(向北上行 6 级) → 北平台横移 → 东梯道(向南上行 6 级) → 上层南平台 → 门
   // 上/下行互为镜像; 一格格走靠移动器的台阶抬升完成, 不直接改 y
+  // 坐标与 28_vert.js hollowBuilding 的核心筒一致(2026-12-30 加宽楼梯:核心筒 5.8 × 5.44,每跑 1.5m,平台 1.5m,楼梯门洞 1.9m):
+  //   门洞中心 u = cu0+1.55, 西梯道中线 u = cu0+0.95, 东梯道中线 u = cu0+2.55, 北平台中线 v = cv0+0.95, 南平台中线 v = cv1-0.95, 门前大堂 v = cv1+0.95
+  //   (cu0 = W/2-2.9, cv0 = D/2-2.72, cv1 = D/2+2.72)
   stairWps(bi, kFrom, kTo) {
     const b = this.B[bi], W = b.W, D = b.D;
-    const ud = W / 2 - 1.2, uw = W / 2 - 1.725, ue = W / 2 - 0.575;
-    const vn = D / 2 - 1.57, vs = D / 2 + 1.55, vl = D / 2 + 3.25;
+    const ud = W / 2 - 1.35, uw = W / 2 - 1.95, ue = W / 2 - 0.35;
+    const vn = D / 2 - 1.77, vs = D / 2 + 1.77, vl = D / 2 + 3.67;
     const P = (u, v, sw) => { const q = this.bUV(b, u, v); return { x: r2(q[0]), y: this.floorY(bi, kTo), z: r2(q[1]), st: 1, sw: sw === undefined ? 1 : sw }; };
     if (kTo > kFrom) return [P(ud, vs), P(uw, vs), P(uw, vn), P(ue, vn), P(ue, vs), P(ud, vs), P(ud, vl, 0)];
     return [P(ud, vs), P(ue, vs), P(ue, vn), P(uw, vn), P(uw, vs), P(ud, vs), P(ud, vl, 0)];
@@ -532,7 +540,7 @@ class Room {
   los(ax, ay, az, bx, by, bz) {
     const dx = bx - ax, dy = by - ay, dz = bz - az, len = Math.hypot(dx, dy, dz);
     if (len < 0.2) return true;
-    const stamp = ++this._stampId; const st = this._stamp, h = this.hash, hn = this.hn, hs = this.hs, cols = this.cols;
+    const stamp = ++this._stampId; const st = this._stamp, h = this.hash, hn = this.hn, hs = this.hs, cols = this.cols, brkOff = this.brkOff;
     let gx = (ax - this.hox) / hs, gz = (az - this.hoz) / hs;
     const stepX = dx > 0 ? 1 : -1, stepZ = dz > 0 ? 1 : -1, adx = Math.abs(dx), adz = Math.abs(dz);
     const tDX = adx > 1e-9 ? hs / adx : Infinity, tDZ = adz > 1e-9 ? hs / adz : Infinity;
@@ -543,6 +551,7 @@ class Room {
       const cell = h[cz * hn + cx];
       for (let k = 0; k < cell.length; k++) {
         const ci = cell[k]; if (st[ci] === stamp) continue; st[ci] = stamp;
+        if (brkOff[ci]) continue;                  // 已打碎的玻璃: 视野直接放行
         const c = cols[ci];
         // slab test(线段参数 t∈[0,1] 与盒子求交)
         let t0 = 0, t1 = 1, ok = true;
@@ -872,7 +881,7 @@ class Room {
       this.ev({ e: 'spawn', pid, x: sp.x, y: sp.y, z: sp.z, yaw: H.yaw });
       if (conn.user) { const u = conn.user; if ((u.bestWave || 0) < this.wave) { u.bestWave = this.wave; this.saveSoon(); } }
       this.rosterDirty = true;
-      return { ok: true, you: { pid, team: 'human', name: nm, guest: H.guest, rejoin: reuse ? 1 : 0 }, spawn: { x: sp.x, y: sp.y, z: sp.z, yaw: H.yaw }, phase: this.phase, wave: this.wave };
+      return { ok: true, you: { pid, team: 'human', name: nm, guest: H.guest, rejoin: reuse ? 1 : 0 }, spawn: { x: sp.x, y: sp.y, z: sp.z, yaw: H.yaw }, phase: this.phase, wave: this.wave, brk: this.glassBroken.slice() };
     }
     if (team === 'robot') {
       if (kind !== 'drone') kind = 'dog';
@@ -885,13 +894,13 @@ class Room {
       this.ev({ e: 'join', name: nm, team: 'robot', pid, rejoin: reuse ? 1 : 0 });
       this.rosterDirty = true;
       const bot = this.bots.get(R.botId);
-      return { ok: true, you: { pid, team: 'robot', kind, name: nm, guest: R.guest, ammo: R.ammo, rejoin: reuse ? 1 : 0 }, spawn: { x: bot.x, y: bot.y, z: bot.z, yaw: bot.yaw, bid: bot.bid } };
+      return { ok: true, you: { pid, team: 'robot', kind, name: nm, guest: R.guest, ammo: R.ammo, rejoin: reuse ? 1 : 0 }, spawn: { x: bot.x, y: bot.y, z: bot.z, yaw: bot.yaw, bid: bot.bid }, brk: this.glassBroken.slice() };
     }
     if (team === 'admin') {
       if (!conn.user || !conn.user.admin) return { ok: false, err: '需要管理员账号登录' };
       conn.role = 'admin'; conn.pid = 0; this.admins.set(conn.cid, conn);
       this.rosterDirty = true;
-      return { ok: true, you: { pid: 0, team: 'admin', name: conn.user.name } };
+      return { ok: true, you: { pid: 0, team: 'admin', name: conn.user.name }, brk: this.glassBroken.slice() };
     }
     return { ok: false, err: '未知阵营' };
   }
@@ -1127,6 +1136,8 @@ class Room {
   }
   resetGame(now) {
     this.clearBots();
+    // 战场重置: 玻璃全部复原(之后 ev reset 让客户端把玻璃与道具也恢复原状)
+    this.brkOff.fill(0); this.glassBroken.length = 0;
     this.wave = 1; this.nextWaveAt = 0; this.lastClearWave = 0;
     for (const h of this.humans.values()) { h.kills = 0; h.deaths = 0; h.score = 0; h.hp = 100; h.shield = 50; h.alive = true; h.respawnAt = 0; const sp = this.pickSpawn(); h.x = sp.x; h.y = sp.y; h.z = sp.z; h.yaw = Math.random() * TAU; this.msg({ t: 'spawn', _to: h.conn, x: sp.x, y: sp.y, z: sp.z, yaw: h.yaw, reset: true }); }
     for (const r of this.robots.values()) { r.kills = 0; r.deaths = 0; r.score = 0; r.alive = false; r.botId = 0; r.respawnAt = now + this.timing.robotRespawn; }
@@ -1189,6 +1200,28 @@ class Room {
       this.ev({ e: 'killbot', id: bot.bid, by: byPid || 0, kind: bot.kind, ctrl, x: r2(bot.x), y: r2(bot.y), z: r2(bot.z) });
       this.rosterDirty = true;
     }
+  }
+  // 客户端上报碎窗: 把对应碰撞盒标记为"视野放行"(los 跳过), 不动 solidAt / groundAt / 导航网格 —— 机器人仍按原碰撞盒绕路, 只是不再被玻璃挡住视线
+  brk(conn, m) {
+    const role = conn.role;
+    if (role !== 'human' && role !== 'robot') return;         // 管理员/未参战的连接不能改战场
+    const g = m.g;
+    if (!Number.isInteger(g) || g < 0 || g >= this.glass.length) return;   // 只收整数 id(字符串 / 小数 / null / 缺字段一律忽略)
+    const ci = this.glass[g]; if (!(ci >= 0 && ci < this.cols.length)) return;
+    if (this.brkOff[ci]) return;                              // 已经碎了: 幂等, 不重复广播
+    const P = this.participantOf(conn); if (!P || !P.alive) return;
+    let ex = P.x, ey = P.y, ez = P.z;
+    if (role === 'robot') { const b = this.bots.get(P.botId); if (!b || !b.alive) return; ex = b.x; ey = b.y; ez = b.z; }
+    // 距离校验: 人类子弹最远 260m(与 hit 一致留余量); 机器玩家只能靠扑击/冲刺撞碎玻璃
+    const c = this.cols[ci], d = Math.hypot((c[0] + c[3]) / 2 - ex, (c[2] + c[5]) / 2 - ez) + Math.abs((c[1] + c[4]) / 2 - ey) * 0.7;
+    if (d > (role === 'robot' ? 8 : 300)) return;
+    // 频率校验: 每秒最多 16 块(自动武器扫一排玻璃也够用)
+    const now = this.now; P.brkWin = P.brkWin || [];
+    while (P.brkWin.length && now - P.brkWin[0] > 1000) P.brkWin.shift();
+    if (P.brkWin.length >= 16) return;
+    P.brkWin.push(now);
+    this.brkOff[ci] = 1; this.glassBroken.push(g);
+    this.ev({ e: 'brk', g });
   }
   // 人类客户端上报命中(带距离/频率/数值校验)
   hit(conn, m) {

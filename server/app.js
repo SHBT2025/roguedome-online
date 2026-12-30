@@ -183,13 +183,14 @@ wss.on('connection', ws => {
       if (t === 'join') {
         const r = room.join(conn, m.team, m.kind, m.sid);
         if (!r.ok) { send(conn, { t: 'joined', ok: false, err: r.err }); return; }
-        send(conn, { t: 'joined', ok: true, you: r.you, spawn: r.spawn, phase: r.phase, wave: r.wave });
+        send(conn, { t: 'joined', ok: true, you: r.you, spawn: r.spawn, phase: r.phase, wave: r.wave, brk: r.brk || [] });
         room.flushEv();
         return;
       }
       if (t === 'leave') { room.removeParticipant(conn); room.flushEv(); send(conn, { t: 'left' }); return; }
       if (t === 'pos') { room.pos(conn, m); return; }
       if (t === 'hit') { room.hit(conn, m); return; }
+      if (t === 'brk') { room.brk(conn, m); room.flushEv(); return; }
       if (t === 'atk') { room.atk(conn, m); return; }
       if (t === 'sup') { room.sup(conn); room.flushEv(); return; }
       if (t === 'sig') { room.sig(conn); room.flushEv(); return; }
