@@ -43,12 +43,25 @@ function loadDb() {
     }
   } catch (e) { console.error('[db] load failed:', e.message); }
 }
-let saveTimer = null;
+let saveTimer = null, saveBusy = false, saveAgain = false;
 function saveSoon() {
   if (saveTimer) return;
   saveTimer = setTimeout(() => {
     saveTimer = null;
-    try { const tmp = DB_FILE + '.tmp'; fs.writeFileSync(tmp, JSON.stringify(db)); fs.renameSync(tmp, DB_FILE); } catch (e) { console.error('[db] save failed:', e.message); }
+    if (saveBusy) { saveAgain = true; return; }           // 上一次异步写还没落盘: 记下来, 写完再补一次
+    let s; try { s = JSON.stringify(db); } catch (e) { console.error('[db] save failed:', e.message); return; }
+    const tmp = DB_FILE + '.tmp';
+    saveBusy = true;
+    // 异步写: 战斗中每次击杀都会触发存盘, 同步 writeFileSync 会把事件循环卡住几毫秒到几十毫秒,
+    // 期间收到的 ping / pos / hit 全部排队 → 表现为延迟读数尖峰与操作粘滞。
+    fs.writeFile(tmp, s, err => {
+      if (err) { saveBusy = false; console.error('[db] save failed:', err.message); return; }
+      fs.rename(tmp, DB_FILE, err2 => {
+        saveBusy = false;
+        if (err2) console.error('[db] rename failed:', err2.message);
+        else if (saveAgain) { saveAgain = false; saveSoon(); }
+      });
+    });
   }, 400);
 }
 function saveNow() { try { const tmp = DB_FILE + '.tmp'; fs.writeFileSync(tmp, JSON.stringify(db)); fs.renameSync(tmp, DB_FILE); } catch (e) { console.error('[db] save failed:', e.message); } }

@@ -703,11 +703,16 @@ class Room {
     }
     return wps;
   }
-  // 路径里是否还有楼梯段没走完: 走楼梯途中不重算路径(否则目标一移动就被拉回取整楼层来回振荡)
+  // 是否"正在走楼梯段": 走楼梯途中不重算路径(否则目标一移动就被拉回取整楼层来回振荡)
+  // 只有"下一段就是楼梯段、且脚已经不在楼层平面上"才算楼梯途中。
+  // 旧实现只要路线里还剩楼梯路点就为真: 狗在街上/楼层里带着一条上楼路线时永远不重算路径,
+  // 于是"看见人 / 收到同伴信号 / 挨打"都只改状态不改路线 —— 表现为狗照旧走进大楼上楼, 玩家贴脸开枪都没反应。
   stairTransit(b) {
     const r = b.route; if (!r || b.pi >= r.length) return false;
-    for (let i = b.pi; i < r.length; i++) if (r[i].sw) return true;
-    return false;
+    if (!r[b.pi].sw) return false;
+    const L = this.locate(b.x, b.y, b.z);
+    if (L.bi < 0) return false;                 // 门口过渡区(还在楼外): 可以重算
+    return Math.abs(b.y - this.floorY(L.bi, L.k)) > 0.12;   // 脚不在楼层平面上 = 确实在梯道 / 中间平台
   }
 
   // ============================ 参与者管理 ============================
